@@ -20,9 +20,6 @@ add token verifiers.
   `from_fn` and `filter` compose policies. `Queue` hands
   each decision to the application, and `Verify` decides with a token
   verifier.
-- `PathOwnership`: says which peer owns a path, such as `live/<peer id>/cam`.
-  Nodes and media relays cut every publish grant with `clamp_publish`, so a
-  peer publishes only at its own paths inside the rule's domain.
 
 ```rust
 use moq_ext_access::{Grant, policy::{self, Policy}};

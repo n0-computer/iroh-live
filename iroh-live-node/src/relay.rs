@@ -31,7 +31,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use url::Url;
 
 use crate::{
-    Error, LinkId, Node,
+    Error, LinkId, Node, PeerArea,
     handshake::node_id,
     link::{self, LatestSample},
     node::{Shared, Tasks},
@@ -47,21 +47,20 @@ const RELAY_COST: u64 = 10;
 
 /// Which way media flows over a media relay link.
 ///
-/// The node trusts a media relay it reads from with every path the media
-/// relay announces. The node's ownership rule, which keeps each peer to its
-/// own paths such as `live/<peer>/...` (see
-/// [`NodeConfig::with_paths`](crate::NodeConfig::with_paths)), applies to
-/// direct sessions only. A media relay forwards the broadcasts of many
-/// publishers, and nothing tells the node who published one. A route the
-/// media relay announces at `live/<peer>/cam` thus reads as that peer's
-/// broadcast. Read only from media relays that keep every publisher to its
-/// own paths. A media relay vouches for a publisher only through that rule:
-/// a media relay whose grants skip it, such as one with an external auth
-/// service, or a plain moq-relay, which has none, cannot vouch, and only
+/// A media relay forwards the broadcasts of many publishers, and nothing
+/// tells the node who published one. The node's cut, which keeps each peer
+/// to its spots such as `live/<peer>/...` (see [`PeerAreas`](crate::PeerAreas)),
+/// applies to direct sessions only. So the node trusts a media relay it
+/// reads from only for the prefixes named with
+/// [`MediaRelayConfig::with_trusted_prefix`], and for `live` while it
+/// declares `live/{peer}`: a route the media relay announces at
+/// `live/<peer>/cam` then reads as that peer's broadcast. In the other
+/// ungrouped peer areas and reserved prefixes, the media relay's
+/// announcements never enter the route table. Trust a media relay for a peer
+/// area only if it declares that area too, as iroh-live-relay declares
+/// `live/{peer}`, and for a prefix outside peer areas only if you trust whoever
+/// its grants let publish there. A plain moq-relay cuts no grant, and only
 /// [`Via::Direct`](crate::Via::Direct) proves who published a broadcast.
-/// Under a peer group's root, [`Node::subscribe`] reads from the member
-/// directly, or from a media relay trusted under that root, see
-/// [`MediaRelayConfig::with_trusted_root`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MediaRelayMode {
@@ -112,8 +111,8 @@ pub struct MediaRelayConfig {
     pub(crate) tokens: Vec<Token>,
     /// Which way media flows over the link, set by [`with_mode`](Self::with_mode).
     pub(crate) mode: MediaRelayMode,
-    /// The peer group roots under which the node trusts the media relay, set by [`with_trusted_root`](Self::with_trusted_root).
-    pub(crate) trusted_roots: Prefixes,
+    /// The prefixes the node trusts the media relay for, set by [`with_trusted_prefix`](Self::with_trusted_prefix).
+    pub(crate) trusted: Prefixes,
 }
 
 impl MediaRelayConfig {
@@ -133,7 +132,7 @@ impl MediaRelayConfig {
             url,
             tokens: Vec::new(),
             mode: MediaRelayMode::default(),
-            trusted_roots: Prefixes::new(),
+            trusted: Prefixes::new(),
         }
     }
 
@@ -146,29 +145,34 @@ impl MediaRelayConfig {
         self
     }
 
-    /// Returns this config with the media relay trusted under `root` and the peer group roots beneath it.
+    /// Returns this config with the media relay trusted to decide who publishes beneath `prefix`.
     ///
-    /// The media relay is trusted under no [peer group](crate::PeerGroup)
-    /// root by default. A root here covers every peer group root beneath it,
-    /// so `rooms/<room id>` names one room and `rooms` names every room.
-    /// Under a root it covers, the media relay:
+    /// A link is trusted for `live` by default while the node declares
+    /// `live/{peer}`, and for nothing else. Beneath a trusted prefix, the
+    /// media relay:
     ///
-    /// - serves reads of the members' paths with
-    ///   [`Via::Any`](crate::Via::Any) and
-    ///   [`Via::Relays`](crate::Via::Relays) over its session, if the
-    ///   [mode](Self::with_mode) reads from it.
-    /// - is offered this node's publications for the peer group, and forwards
-    ///   them to the peers it admits there, if the mode publishes to it.
+    /// - serves reads that name a publisher, such as a ticket's, with
+    ///   [`Via::Any`](crate::Via::Any) and [`Via::Relays`](crate::Via::Relays),
+    ///   if the [mode](Self::with_mode) reads from it. Inside a peer area it
+    ///   serves such a read only in a spot, and where a peer group lives only
+    ///   in a current member's. In a reserved prefix and at the prefix of a
+    ///   peer area per group, such as `rooms`, it serves none, since no peer
+    ///   publishes there.
+    /// - is offered this node's publications for a peer group whose root lies
+    ///   there, and forwards them to the peers it admits, if the mode
+    ///   publishes to it.
     ///
-    /// Name a root only for a media relay that accepts an announcement at
-    /// `<root>/<id>/...` only from the authenticated session of `<id>`.
-    /// `iroh-live-relay` does so under `rooms/<room id>` as long as every
-    /// client it lets publish there is identified, and so kept to its own
-    /// paths. A grant to publish under the root for an unidentified client,
-    /// such as a browser with a bearer token, would let that client pose as
-    /// any member to every node that trusts the media relay there. The node
-    /// trusts the media relay and its operator with the peer group's media,
-    /// including the choice of who may read it through the media relay.
+    /// Trust a media relay for a peer area only if it declares that area too,
+    /// such as `iroh-live-relay --peer-area 'studio/a/{peer}'`, and for a
+    /// prefix outside peer areas only if you trust whoever its grants let
+    /// publish there. The node cannot check either. A grant to publish in a
+    /// group's peer area for an unidentified client, such as a browser with
+    /// a bearer token, keeps nothing there on iroh-live-relay, which leaves
+    /// such a client no spot.
+    ///
+    /// [`Node::attach_relay`] refuses a prefix above a declaration's prefix,
+    /// such as `studio` beside `studio/a/{peer}`, and one inside an ungrouped
+    /// peer area or a reserved prefix, such as `live/<id>`.
     ///
     /// # Examples
     ///
@@ -176,14 +180,14 @@ impl MediaRelayConfig {
     /// use iroh_live_node::MediaRelayConfig;
     ///
     /// let relay = iroh::SecretKey::generate().public();
-    /// // Trusted with the room at rooms/abc, and no other.
-    /// let config = MediaRelayConfig::iroh(relay).with_trusted_root("rooms/abc".parse()?);
+    /// // Trusted with the room at rooms/abc and with live, and no other.
+    /// let config = MediaRelayConfig::iroh(relay).with_trusted_prefix("rooms/abc".parse()?);
     /// # drop(config);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
-    pub fn with_trusted_root(mut self, root: Prefix) -> Self {
-        self.trusted_roots.insert(root);
+    pub fn with_trusted_prefix(mut self, prefix: Prefix) -> Self {
+        self.trusted.insert(prefix);
         self
     }
 
@@ -422,10 +426,24 @@ pub(crate) fn attach(node: &Node, config: MediaRelayConfig) -> Result<MediaRelay
     }
     let relay = iroh_relay(&config.url)?;
     let hop = node_id(&relay);
-    let subscriber = config
-        .mode
-        .reads()
-        .then(|| shared.table.clone().with_link(Link::Upstream));
+    // Checked before the default joins, which would cover a prefix inside `live`.
+    for prefix in config.trusted.iter() {
+        shared.areas.check_trust(prefix)?;
+    }
+    let mut trusted = config.trusted.clone();
+    if shared.areas.declares(&PeerArea::default()) {
+        trusted.insert(PeerArea::default().prefix().clone());
+    }
+    // The table root is empty, so a declared prefix is always a valid scope.
+    let subscriber = config.mode.reads().then(|| {
+        let subscriber = shared.table.clone().with_link(Link::Upstream);
+        let exclusions = shared.areas.exclusions(&trusted);
+        exclusions.iter().fold(subscriber, |subscriber, prefix| {
+            subscriber
+                .exclude(prefix.as_str())
+                .expect("a declared prefix is a valid path")
+        })
+    });
     let stop = CancellationToken::new();
     // The grant every session of the link shares.
     let tokens = auth::Tokens::new(config.tokens.clone());
@@ -435,7 +453,7 @@ pub(crate) fn attach(node: &Node, config: MediaRelayConfig) -> Result<MediaRelay
         LinkEntry {
             role: LinkState::Relay {
                 mode: config.mode,
-                trusted: config.trusted_roots.clone(),
+                trusted: trusted.clone(),
                 session: None,
             },
             hop,
@@ -444,7 +462,7 @@ pub(crate) fn attach(node: &Node, config: MediaRelayConfig) -> Result<MediaRelay
         },
     )?;
     let url = redacted(&config.url);
-    info!(%url, mode = ?config.mode, trusted_roots = ?config.trusted_roots, "attaching relay");
+    info!(%url, mode = ?config.mode, ?trusted, "attaching relay");
     let status = Watchable::new(MediaRelayStatus::Connecting);
     let span = info_span!("relay", %url, %link);
     let parts = LinkParts {

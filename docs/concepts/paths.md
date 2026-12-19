@@ -1,10 +1,10 @@
 # Paths and tickets
 
-A *path* names a broadcast, such as `live/<endpoint id>/hello`. A *path
-convention* says where a publisher's broadcast `name` goes, and a *path
-ownership* rule says which peer owns a path. A *publication* is a broadcast
-published at a path, and a *ticket* is a string that carries a path and its
-publisher to a viewer.
+A *path* names a broadcast, such as `live/<endpoint id>/hello`. A *peer area*
+is a prefix whose next segment is a peer's endpoint id, and that peer's
+*spot* in it is the only place it may publish there. A *publication* is a
+broadcast published at a path, and a *ticket* is a string that carries a path
+and its publisher to a viewer.
 
 ## Why paths name their publisher
 
@@ -13,44 +13,63 @@ media relay, so a node has to stop one peer from publishing at another peer's
 path. iroh-live puts the publisher's endpoint id into the path, and lets each
 peer publish only under its own id.
 
-## The node's convention
+## Peer areas and spots
 
-`Node::publish(name)` places `name` with the node's convention. That is
-`LivePaths::default()`, which puts a broadcast at `live/<endpoint id>/<name>`,
-unless `NodeConfig::with_paths` sets another. `Node::ticket_for(peer, name)`
-and the call service follow it too, so two peers that call each other need the
-same convention.
+A *peer area* is declared as a pattern. `live/{peer}`, which every node
+declares, makes `live/<id>` and every path beneath it the *spot* of the peer
+`<id>`. A declaration may instead give each group its own peer area:
+`rooms/{group}/{peer}`, which a node that runs rooms declares, makes every
+`rooms/<room id>` a group's peer area with the spots
+`rooms/<room id>/<endpoint id>`. A *reserved prefix* is a declared prefix in
+which no peer has a spot. `PeerAreas` holds a node's declarations, and
+`NodeConfig::with_peer_areas` sets them.
+
+Inside a peer area a peer publishes only at its spot. The node reads each
+publish prefix a peer holds against its peer areas:
+
+- A prefix at a peer area's root, such as `live`, means "publish here as
+  yourself", and keeps the holder's spot. A client without an endpoint id,
+  such as a browser on a media relay, has no spot and keeps nothing there.
+- A prefix inside the holder's spot stays as it is, and a prefix in another
+  peer's spot keeps nothing.
+- A prefix above a peer area, such as the empty prefix above `live`, is
+  refused: the node refuses the session rather than guess what was meant.
+- A prefix outside every peer area, such as `studio/main`, stays as it is,
+  and the grant decides who publishes there.
+
+Within that, a peer publishes into a node only what the policy grants and the
+paths the node reads from it: a subscription with a publisher lets that
+publisher publish at the path while it reads, in its own spot or outside the
+peer areas.
+
+## The home area
+
+`Node::publish(name)` places `name` at the node's spot in its *home area*,
+`live` unless `NodeConfig::with_home_area` sets another:
+`live/<endpoint id>/<name>`. `Node::path_for(peer, name)`,
+`Node::ticket_for(peer, name)` and the call service use the home area too, so
+two peers that call each other need the same one.
 
 ```rust,no_run
-# use iroh_live::{EndpointConfig, LivePaths, Node, NodeConfig, Publication, media::LocalBroadcast};
+# use iroh_live::{EndpointConfig, Node, NodeConfig, Publication, media::LocalBroadcast};
 # async fn f() -> Result<(), Box<dyn std::error::Error>> {
 # let endpoint = EndpointConfig::from_env()?.bind().await?;
 let node = Node::new(endpoint, NodeConfig::default());
 // live/<endpoint id>/hello, published while `publication` lives.
 let publication: Publication<LocalBroadcast> = node.publish("hello").build()?;
 
-// Every broadcast of this node under fleet/ instead of live/.
-let fleet = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?))?;
+// Every name of this node under fleet/ instead of live/. The node declares
+// fleet/{peer} beside live/{peer}.
+let fleet = NodeConfig::default().with_home_area("fleet".parse()?)?;
 # drop((publication, fleet));
 # Ok(())
 # }
 ```
 
-A convention is also an ownership rule: `LivePaths` says each peer owns the
-paths under `live/<its id>`. Inside the convention's *domain*, `live` for
-the live paths, a path belongs to the peer the rule names or to no one, so a
-bare `live/<id>` is no one's. The node cuts every grant to that rule: inside
-the domain a peer publishes only at its own paths, whatever the policy grants.
-Within that, a peer publishes into a node only what the policy grants and the
-paths the node reads from it: a subscription to a path the rule gives a
-publisher lets that publisher publish there while it reads. To keep every peer
-out of an area, pair the convention with a `Reserved` rule,
-`with_paths((LivePaths::default(), Reserved("fleet".parse()?)))`.
-
-Rooms need no rule here: each room runs on a [peer group](peer-groups.md) at
-`rooms/<room id>`, with paths `rooms/<room id>/<endpoint id>/<name>`, and the
-peer group lets each member publish at its own paths in the room. A media
-relay that fans rooms out keeps each member to the same paths, see
+Each room runs on a [peer group](peer-groups.md) at `rooms/<room id>`, a
+group's peer area, with paths `rooms/<room id>/<endpoint id>/<name>`. While
+the room lives, only its members publish there, each at its spot. A media
+relay that fans rooms out keeps each member to the same spot, see
 [Peer groups](peer-groups.md#trusted-media-relays).
 
 ## Placing a broadcast
@@ -59,8 +78,8 @@ relay that fans rooms out keeps each member to the same paths, see
 [peer group](peer-groups.md)'s root for its members only, as `Room::publish`
 does, and `node.publish_at(path)` publishes at exactly `path`. A name is one
 segment, so `node.publish("live/studio")` fails with `Error::InvalidName`.
-[Publish at your own path](../advanced/custom-paths.md) shows each form, and a
-convention of your own.
+[Publish at your own path](../advanced/custom-paths.md) shows each form, and
+peer areas of your own.
 
 ## Who sees it
 
@@ -92,9 +111,10 @@ any other wildcard, as [Use tokens](../advanced/tokens.md) explains.
 
 A `BroadcastTicket` holds a publisher's endpoint id and the path of one of its
 broadcasts. `Publication::ticket()` returns the ticket of a publication, and
-`Node::ticket_for(peer, name)` the ticket of a peer's broadcast `name` under
-the node's convention. `Node::subscribe_ticket` subscribes to it from any
-node on the same convention, whatever that node's policy.
+`Node::ticket_for(peer, name)` the ticket of a peer's broadcast `name` in the
+node's home area. `Node::subscribe_ticket` subscribes to it from any node,
+whatever that node's policy, as long as the path lies in the publisher's spot
+or outside the reader's peer areas.
 
 ```rust,no_run
 # use iroh_live::{BroadcastTicket, Node};
@@ -129,5 +149,5 @@ read its broadcasts. Share it only with the people you invite.
 ## Where to go next
 
 - [Access control](access.md) explains policies and what goes into `NodeConfig`.
-- [Publish at your own path](../advanced/custom-paths.md) places broadcasts with a convention of your own.
+- [Publish at your own path](../advanced/custom-paths.md) places broadcasts in peer areas of your own.
 - [Calls and rooms](../guides/calls-and-rooms.md)

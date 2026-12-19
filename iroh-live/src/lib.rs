@@ -10,23 +10,23 @@
 //! is not on crates.io yet.
 //!
 //! Every broadcast lives at a path. [`Node::publish`] puts a broadcast `name`
-//! at `live/<this node's id>/<name>`, as the default path convention,
-//! [`LivePaths`], places it. [`NodeConfig::with_paths`] sets another
-//! convention, and [`Node::publish_at`] takes any path. Both return a
+//! at `live/<this node's id>/<name>`, the node's spot in its home
+//! [`PeerArea`] `live/{peer}`. [`NodeConfig::with_home_area`] moves the home
+//! area, and [`Node::publish_at`] takes any path. Both return a
 //! [`PublishBuilder`], whose [`Publication`] keeps the broadcast published
 //! while it lives.
 //!
 //! A [`BroadcastTicket`] holds a publisher's endpoint id and the path of one
 //! of its broadcasts, and [`Node::subscribe_ticket`] reads that broadcast.
-//! Both nodes must use the same path convention, such as the default: the
-//! reader's node lets the publisher send the broadcast in only at a path that
-//! the reader's convention gives the publisher.
+//! The reader's node lets the publisher send the broadcast in only at a path
+//! the publisher may claim: its own spot in one of the reader's peer areas, or
+//! a path outside them all.
 //!
 //! The [`node`] crate docs explain the concepts behind these calls: links and
-//! the route table, the grant of each session, the ownership rule that keeps
-//! each peer to its own paths, path claims, audiences and peer groups. The
-//! rooms crate builds multi-party rooms on peer groups, and iroh-live-relay is
-//! the media relay that serves these broadcasts to iroh nodes and browsers.
+//! the route table, the grant of each session, the peer areas that keep each
+//! peer to its own spot, path claims, audiences and peer groups. The rooms
+//! crate builds multi-party rooms on peer groups, and iroh-live-relay is the
+//! media relay that serves these broadcasts to iroh nodes and browsers.
 #![cfg_attr(
     all(feature = "player", feature = "publisher"),
     doc = r#"
@@ -85,7 +85,7 @@ router.shutdown().await?;
 //! - [`Node`]: the node, mounted on the application's router with
 //!   [`Node::mount`].
 //! - [`Publication`]: a published broadcast, from [`Node::publish`].
-//! - [`LivePaths`]: the default `<root>/<peer>/<name>` path convention.
+//! - [`PeerArea`]: a prefix where each peer publishes only at its own spot, `live/{peer}` by default.
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
 //! - [`calls::CallService`]: one-to-one calls.
 #![cfg_attr(
@@ -217,12 +217,11 @@ pub use iroh_live_node::Mdns;
 pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOpts, EndpointConfig, EndpointError, Grant,
-    LinkKind, LivePaths, MediaRelayConfig, MediaRelayLink, MediaRelayMode, MediaRelayStatus,
-    MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node, NodeConfig,
-    PathConvention, PathOwnership, PeerGroup, PeerGroupId, PeerGroupRoots, Publication,
-    PublishBuilder, Reserved, ServingLink, Session, SubscribeBuilder, Subscription, Token,
-    ValueError, ValueOpts, ValueReader, ValueWriter, Via, WeakPublication, crypto_provider,
-    load_or_create_secret_key, policy,
+    LinkKind, MediaRelayConfig, MediaRelayLink, MediaRelayMode, MediaRelayStatus, MinimalPreset,
+    MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node, NodeConfig, PeerArea, PeerAreas,
+    PeerGroup, PeerGroupId, Publication, PublishBuilder, ServingLink, Session, SubscribeBuilder,
+    Subscription, Token, ValueError, ValueOpts, ValueReader, ValueWriter, Via, WeakPublication,
+    crypto_provider, load_or_create_secret_key, policy,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;

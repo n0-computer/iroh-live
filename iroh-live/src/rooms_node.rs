@@ -1,15 +1,17 @@
 //! A node with rooms, set up in one call.
 
 use iroh::{Endpoint, protocol::Router};
-use iroh_live_node::{EndpointConfig, EndpointError, Node, NodeConfig};
+use iroh_live_node::{EndpointConfig, EndpointError, Node, NodeConfig, PeerAreas};
 use iroh_live_rooms::RoomService;
 use tracing::warn;
 
 /// A node that serves both live broadcasts and rooms, with its router.
 ///
-/// The node uses the default [`NodeConfig`]: room members publish into it
-/// under the room's root, and other peers only what this node reads from
-/// them, such as a caller's side while a [call service](crate::calls) runs.
+/// The node uses the default [`NodeConfig`] and declares the rooms peer area,
+/// [`RoomService::peer_area`], beside `live/{peer}`: room members publish
+/// into it at their spots under the room's root, and other peers only what
+/// this node reads from them, such as a caller's side while a
+/// [call service](crate::calls) runs.
 /// The router accepts the node's sessions and the rooms' gossip, so other
 /// members can reach this one.
 ///
@@ -33,7 +35,7 @@ use tracing::warn;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RoomsNode {
-    /// The node, which lets every peer publish into it at the peer's own live paths.
+    /// The node, which declares `live/{peer}` and `rooms/{group}/{peer}`.
     pub node: Node,
     /// The room service on the node's endpoint.
     pub rooms: RoomService,
@@ -60,8 +62,14 @@ impl RoomsNode {
     /// Panics when called outside a Tokio runtime.
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
-        let node = Node::new(endpoint.clone(), NodeConfig::default());
-        let rooms = RoomService::new(&node);
+        let areas = PeerAreas::default()
+            .with_area(RoomService::peer_area())
+            .expect("rooms lies apart from live");
+        let config = NodeConfig::default()
+            .with_peer_areas(areas)
+            .expect("the declarations keep live");
+        let node = Node::new(endpoint.clone(), config);
+        let rooms = RoomService::new(&node).expect("the node declares the rooms area");
         let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();
         Self {
             node,

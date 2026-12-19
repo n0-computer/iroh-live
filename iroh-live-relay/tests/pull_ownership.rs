@@ -4,14 +4,14 @@ mod common;
 
 use std::time::Duration;
 
-use common::cluster;
+use common::{cluster, peer_areas};
 use iroh::SecretKey;
-use iroh_live::{BroadcastTicket, LivePaths, PathConvention, Publication};
-use iroh_live_node::test_util::{TestNode, endpoint, step};
-use iroh_live_relay::{
-    default_paths,
-    pull::{self, Client, Pulls},
+use iroh_live::{BroadcastTicket, Publication};
+use iroh_live_node::{
+    PeerArea,
+    test_util::{TestNode, endpoint, step},
 };
+use iroh_live_relay::pull::{self, Client, Pulls};
 use moq_net::Path;
 use moq_relay::cluster::Cluster;
 use n0_watcher::Watcher;
@@ -46,14 +46,13 @@ async fn a_pull_of_another_peers_path_is_refused() {
     let (cluster, _driver) = cluster();
     let (victim, _victim_cam) = publisher("cam").await;
     let mallory = SecretKey::generate().public();
-    let victim_path = LivePaths::default()
+    let victim_path = PeerArea::default()
         .path_for(victim.node.id(), "cam")
         .expect("a path");
     let forged = BroadcastTicket::at(mallory, victim_path.clone());
     let requested = forged.to_string();
 
-    let pulls =
-        Pulls::new(endpoint().await, cluster.clone(), default_paths()).expect("a valid rule");
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), peer_areas()).expect("valid areas");
     let err = step(
         "no timeout",
         pulls.pull(Client::Unknown, &requested, &forged),
@@ -77,8 +76,7 @@ async fn a_path_outside_the_publishers_own_paths_is_refused() {
     let (cluster, _driver) = cluster();
     let publisher = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let id = publisher.node.id();
-    let pulls =
-        Pulls::new(endpoint().await, cluster.clone(), default_paths()).expect("a valid rule");
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), peer_areas()).expect("valid areas");
     for path in [
         "fleet/robot/cam".to_owned(),
         format!("demo/{id}/x"),
@@ -114,15 +112,14 @@ async fn a_path_outside_the_publishers_own_paths_is_refused() {
 async fn a_ticket_with_reserved_characters_mounts_once() {
     let (cluster, _driver) = cluster();
     let (publisher, _cam) = publisher("100%").await;
-    let path = LivePaths::default()
+    let path = PeerArea::default()
         .path_for(publisher.node.id(), "100%")
         .expect("a path");
     let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
     let raw = ticket.to_string();
     assert!(raw.ends_with("/100%25"), "{raw}");
 
-    let pulls =
-        Pulls::new(endpoint().await, cluster.clone(), default_paths()).expect("a valid rule");
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), peer_areas()).expect("valid areas");
     let guard = step("no timeout", pulls.pull(Client::Unknown, &raw, &ticket))
         .await
         .expect("pull");
@@ -144,7 +141,7 @@ async fn a_pull_dials_the_publisher_in_the_media_relay_role() {
     let relay = endpoint().await;
     let ticket = BroadcastTicket::at(publisher.node.id(), cam.path().clone());
 
-    let pulls = Pulls::new(relay.clone(), cluster, default_paths()).expect("a valid rule");
+    let pulls = Pulls::new(relay.clone(), cluster, peer_areas()).expect("valid areas");
     let _guard = step(
         "no timeout",
         pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
@@ -161,17 +158,18 @@ async fn a_pull_dials_the_publisher_in_the_media_relay_role() {
     publisher.shutdown().await;
 }
 
-/// A relay whose rule has another root pulls the paths that rule gives the publisher.
+/// A relay with another peer area pulls the spots it gives the publisher there.
 ///
-/// The default `live/<peer>` rule names no owner for `live/eu/<peer>/cam`,
-/// so the pull node's claim has to follow the relay's rule.
+/// The defaults name no owner for `fleet/<peer>/cam`, so the pull node's
+/// claim has to follow the relay's peer areas.
 #[tokio::test]
 #[serial]
-async fn a_relay_rooted_elsewhere_pulls_its_own_paths() {
+async fn a_relay_with_another_peer_area_pulls_its_spots() {
     let (cluster, _driver) = cluster();
-    let eu = LivePaths::with_root("live/eu".parse().expect("a prefix"));
+    let fleet: PeerArea = "fleet/{peer}".parse().expect("a peer area");
+    let areas = peer_areas().with_area(fleet.clone()).expect("apart");
     let publisher = TestNode::spawn(iroh_live::NodeConfig::default()).await;
-    let path = eu.path_for(publisher.node.id(), "cam").expect("a path");
+    let path = fleet.path_for(publisher.node.id(), "cam").expect("a path");
     let _cam: Publication = publisher
         .node
         .publish_at(path.clone())
@@ -179,14 +177,13 @@ async fn a_relay_rooted_elsewhere_pulls_its_own_paths() {
         .expect("publish");
     let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
 
-    let pulls = Pulls::new(endpoint().await, cluster.clone(), std::sync::Arc::new(eu))
-        .expect("a valid rule");
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), areas).expect("valid areas");
     let guard = step(
         "no timeout",
         pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
     )
     .await
-    .expect("the relay's rule gives the publisher the path");
+    .expect("the relay's peer area gives the publisher the path");
     assert!(routed(&cluster, path.as_str()).await);
 
     drop(guard);

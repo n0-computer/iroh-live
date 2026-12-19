@@ -31,9 +31,10 @@ and iroh clients through the media relay's own iroh session handler
 The handler accepts iroh sessions itself, so iroh has authenticated each
 client's endpoint id. It decides each client with a policy, as a node does,
 after the client's MoQ SETUP. An open media relay lets a client read the
-whole cluster and publish only at its own paths, the paths `Config::paths`
-gives it. Every grant is cut to those paths inside that ownership rule's
-domain, with the same clamp a node runs. A
+whole cluster and publish only at its spots, `live/<id>` by default. The
+relay declares the peer areas `live/{peer}`, `rooms/{group}/{peer}` and each
+`--peer-area`, refuses a grant that publishes above one, and cuts every
+other grant to the client's spots, as a node does. A
 private media relay, with any `--auth-*` or `--rcan-*` flag, gives a client
 with a valid JWT or rcan chain what the token grants, and a client without
 one the public prefixes or nothing. The media relay asks a session to reconnect when
@@ -56,8 +57,9 @@ through a node of its own (`src/pull.rs`). `pull::Limits`, public as
 each client's new dials. That node uses the cluster origin as its route
 table (`NodeConfig::with_route_table`), so the publisher's session announces the
 broadcast straight into the cluster at its own path, with no copy. The
-media relay pulls only a ticket whose path is the publisher's canonical
-`live/<peer>/<name>` path, and refuses any other ticket with `NotOwner`. The session that named the ticket is
+media relay pulls only a ticket whose path lies in the publisher's spot in an
+ungrouped peer area, such as `live/<peer>/<name>`, and refuses any other
+ticket with `NotOwner`. The session that named the ticket is
 served the cluster with a mount at that name (`origin::Producer::mount`),
 so it reads the broadcast under the name it asked for. From then on it is
 ordinary media relay fan-out: a second viewer of the same ticket shares

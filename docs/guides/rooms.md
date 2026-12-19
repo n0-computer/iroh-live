@@ -101,10 +101,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-An application that builds its own node and router needs no setting for rooms
-in its config: each room's peer group grants its members their room paths.
-It creates the service with `RoomService::new(&node)`, and mounts it with
-`RoomService::mount` next to `Node::mount`. A node that joins a room without
+An application that builds its own node and router declares the rooms peer
+area, `RoomService::peer_area()`, in its config, and each room's peer group
+grants its members their spots there. It creates the service with
+`RoomService::new(&node)`, which fails on a node without that declaration,
+and mounts it with `RoomService::mount` next to `Node::mount`.
+
+```rust,no_run
+# use iroh_live::{Node, NodeConfig, PeerAreas, rooms::RoomService};
+# fn run(endpoint: iroh::Endpoint) -> Result<(), Box<dyn std::error::Error>> {
+let areas = PeerAreas::default().with_area(RoomService::peer_area())?;
+let node = Node::new(endpoint, NodeConfig::default().with_peer_areas(areas)?);
+let rooms = RoomService::new(&node)?;
+# drop(rooms);
+# Ok(())
+# }
+```
+ A node that joins a room without
 `RoomService::mount` logs a warning, since the other members cannot reach its
 gossip.
 
@@ -205,15 +218,15 @@ such as one of `build_value`, apart from one whose catalog is late.
   server mixes the media. Without a trusted media relay every member sends its
   media to each other member, so such rooms suit small groups.
 - Members send room broadcasts only to media relays they attached as
-  trusted under the room's root
-  (`MediaRelayConfig::with_trusted_root(ticket.room_id().prefix())`), which
-  fan them out to larger
-  rooms. Reads under the room's root then take the member's session or a
-  trusted relay's, never a route another media relay announces at a room
-  path. [Peer groups](../concepts/peer-groups.md#trusted-media-relays)
-  says what a trusted relay has to enforce. `iroh-live-relay` is one when
-  each member presents a token for the room and no unidentified client may
-  publish under `rooms/` (see [its reference](../reference/relay.md#rooms)).
+  trusted for the room's root
+  (`MediaRelayConfig::with_trusted_prefix(ticket.room_id().prefix())`), which
+  fan them out to larger rooms. Reads under the room's root then take a
+  member's session or a trusted relay's, only for the paths of members, and
+  never a route another media relay announces at a room path. [Peer groups](../concepts/peer-groups.md#trusted-media-relays)
+  says what a trusted relay has to enforce. `iroh-live-relay` is one, since
+  it declares `rooms/{group}/{peer}` and keeps each member to its spot, when
+  each member presents a token for the room (see
+  [its reference](../reference/relay.md#rooms)).
 - If every member listed in a ticket is offline, joining succeeds, but the
   room stays empty until another member reaches this one.
 

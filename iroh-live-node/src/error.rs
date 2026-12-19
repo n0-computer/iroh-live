@@ -69,16 +69,40 @@ pub enum Error {
     /// A publication already exists at this path.
     #[error("a broadcast is already published at {path}")]
     AlreadyPublished { path: Path },
-    /// A path convention cannot be the node's ownership rule.
+    /// Two declarations of a [`PeerAreas`](crate::PeerAreas) overlap: `prefix` lies at, above or beneath `other`.
+    #[error("the peer area declaration at {prefix} overlaps the declaration at {other}")]
+    PeerAreaOverlap { prefix: Prefix, other: Prefix },
+    /// A peer area declaration, or the home area, is not valid where it is used.
+    #[error("invalid peer area {area}: {reason}")]
+    InvalidPeerArea { area: String, reason: &'static str },
+    /// A grant publishes above a peer area or a reserved prefix.
     ///
-    /// Returned by [`NodeConfig::with_paths`](crate::NodeConfig::with_paths).
-    /// The node uses its convention to decide which peer owns a path, and the
-    /// source says why this convention cannot do that.
-    #[error("the path convention cannot be the node's ownership rule")]
-    InvalidConvention {
-        #[error(source, std_err)]
-        source: moq_ext_access::RuleError,
-    },
+    /// A node and iroh-live-relay refuse such a grant, since a cut would
+    /// also take the paths beside the area. `declaration`
+    /// names the area or reserved prefix the grant lies above.
+    #[error(
+        "the grant publishes under {prefix:?}, above {declaration}: grant the area's prefix to \
+         let each peer publish at its spot there, and name the paths beside it"
+    )]
+    GrantAbovePeerArea { prefix: Prefix, declaration: String },
+    /// A media relay's trusted prefix lies above a declaration, or inside an ungrouped peer area or a reserved prefix.
+    ///
+    /// Returned by [`Node::attach_relay`](crate::Node::attach_relay).
+    /// `declaration` names the area or reserved prefix.
+    #[error(
+        "a media relay cannot be trusted for {prefix:?} beside {declaration}: trust it for the \
+         declaration's prefix, or a prefix beside it"
+    )]
+    InvalidTrustedPrefix { prefix: Prefix, declaration: String },
+    /// A peer group's root is not a group's peer area.
+    ///
+    /// Returned by [`Node::peer_group`](crate::Node::peer_group) for a root
+    /// that is not one segment beneath the prefix of a declaration per group,
+    /// such as `rooms/abc` beneath `rooms/{group}/{peer}`.
+    #[error(
+        "{root} is no group's peer area; declare one, such as groups/{{group}}/{{peer}}, and use a root beneath it"
+    )]
+    NotAGroupPeerArea { root: Path },
     /// A broadcast name is empty or holds a `/`.
     ///
     /// Publish a path of several segments with
@@ -110,9 +134,9 @@ pub enum Error {
     /// The read names a publisher other than the path's owner.
     ///
     /// Returned when [`SubscribeBuilder::from`](crate::SubscribeBuilder::from),
-    /// or a ticket, names another peer than the one that owns the path under
-    /// this node's path convention or a peer group's root.
-    #[error("{path} belongs to {} under this node's path convention, not {}", owner.fmt_short(), publisher.fmt_short())]
+    /// or a ticket, names another peer than the one whose spot holds the path
+    /// in a peer area.
+    #[error("{path} lies in the spot of {}, not {}", owner.fmt_short(), publisher.fmt_short())]
     PublisherMismatch {
         path: Path,
         owner: EndpointId,
@@ -134,12 +158,12 @@ pub enum Error {
     /// path. For example, the read:
     ///
     /// - has no publisher to read from, such as
-    ///   [`Via::Direct`](crate::Via::Direct) on a path no peer owns,
-    ///   without a publisher named.
+    ///   [`Via::Direct`](crate::Via::Direct) on a path in no spot, without a
+    ///   publisher named, or any read of a path in a group's peer area that
+    ///   lies in no spot.
     /// - reads from media relays only, and no media relay that may serve the
-    ///   path is attached.
-    /// - reads from media relays only on a path no peer owns, with a
-    ///   publisher named by [`SubscribeBuilder::from`](crate::SubscribeBuilder::from).
+    ///   path is attached, such as one trusted for the path when the read
+    ///   names its publisher.
     /// - names this node as the publisher of a path it does not publish.
     ///
     /// A read that waits also fails with it when a peer group's root comes to
@@ -165,12 +189,10 @@ pub enum Error {
     /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
     #[error("invalid broadcast ticket: {reason}")]
     InvalidTicket { reason: &'static str },
-    /// A new peer group's root overlaps a root that is already in use.
+    /// A live peer group already holds the root.
     ///
-    /// `root` lies above, below or at `other`, which is another peer group's
-    /// root, or a root of the node's path convention, such as `live` under
-    /// the default one.
-    #[error("the peer group root {root} overlaps the root {other}")]
+    /// `other` is that peer group's root, the same as `root`.
+    #[error("the peer group root {root} is held by a live peer group at {other}")]
     RootOverlap { root: Path, other: Prefix },
     /// A publication's path and its peer group audience do not match.
     ///
@@ -192,7 +214,7 @@ impl From<moq_transport_iroh::Error> for Error {
     }
 }
 
-/// Converts a path that does not parse, so a [`PathConvention`](crate::PathConvention) can use `?`.
+/// Converts a path that does not parse, so code that builds a path can use `?`.
 impl From<moq_net::path::Error> for Error {
     fn from(source: moq_net::path::Error) -> Self {
         n0_error::e!(Self::Moq {

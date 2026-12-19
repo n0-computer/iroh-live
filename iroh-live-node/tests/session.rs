@@ -9,7 +9,7 @@ use common::{
     session_with, stays_pending, step, subscription,
 };
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, LivePaths, NodeConfig, PeerGroupRoots, Session, Via, policy,
+    Audience, Direction, Error, Grant, NodeConfig, PeerArea, PeerAreas, Session, Via, policy,
     test_util,
 };
 use moq_ext_access::policy::{JwtVerifier, Verify};
@@ -738,7 +738,7 @@ async fn a_dialed_peer_past_the_announcement_limit_loses_its_session() {
     carol.close().await;
 }
 
-/// A JWT for every path names no room, so a peer that dials a room with it publishes in no room.
+/// A JWT names paths from the root, so a peer that dials a room with a token for `live` publishes in no room.
 ///
 /// The node reads the path of every SETUP it accepts, so a client outside
 /// any node may ask for a room's path.
@@ -747,15 +747,17 @@ async fn a_dialed_peer_past_the_announcement_limit_loses_its_session() {
 async fn a_jwt_dialed_at_a_room_publishes_in_no_room() {
     let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
     let keys = moq_auth::KeySet::new([std::sync::Arc::new(key)]).expect("one key");
-    let everything = moq_auth::Claims::default()
-        .with_publish([moq_auth::Prefix::all()])
+    let live = moq_auth::Claims::default()
+        .with_publish(["live".parse::<moq_auth::Prefix>().expect("a prefix")])
         .with_subscribe([moq_auth::Prefix::all()]);
-    let token = keys.sign(&everything).expect("signed");
-    let rooms = PeerGroupRoots::new("rooms".parse().expect("a prefix"));
+    let token = keys.sign(&live).expect("signed");
+    let rooms = PeerAreas::default()
+        .with_area(PeerArea::per_group("rooms".parse().expect("a prefix")))
+        .expect("apart from live");
     let config = NodeConfig::default()
         .with_policy(Verify::new(JwtVerifier::new(keys)))
-        .with_paths((LivePaths::default(), rooms))
-        .expect("a convention the clamp enforces");
+        .with_peer_areas(rooms)
+        .expect("declares live");
     let alice = Peer::bare(config).await;
     let bob = Peer::spawn().await;
 
@@ -787,16 +789,21 @@ async fn a_jwt_dialed_at_a_room_publishes_in_no_room() {
 
 /// Returns the config of a node that lets any peer publish at another's live path.
 ///
-/// Its own convention lies under `elsewhere`, so the ownership rule does not
-/// cut a grant of `live`, and an impostor's announcement reaches the node's
-/// table.
+/// Its only peer area lies at `elsewhere`, so `live` lies outside every peer
+/// area, a grant of it stays whole, and an impostor's announcement reaches
+/// the node's table.
 fn forgeable() -> NodeConfig {
     let live = Grant::subscribe_only()
         .with_publish_prefix("live")
         .expect("a prefix");
+    let elsewhere: moq_net::Prefix = "elsewhere".parse().expect("a prefix");
+    let areas = PeerAreas::new()
+        .with_area(PeerArea::new(elsewhere.clone()))
+        .expect("one area");
     NodeConfig::default()
-        .with_paths(LivePaths::with_root("elsewhere".parse().expect("a prefix")))
-        .expect("a valid convention")
+        .with_home_area(elsewhere)
+        .and_then(|config| config.with_peer_areas(areas))
+        .expect("the home first, then the declarations")
         .with_policy(policy::Open(live))
 }
 

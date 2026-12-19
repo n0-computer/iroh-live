@@ -11,7 +11,8 @@
 //!   client.
 //! - A token valid for longer than `--max-token-lifetime` is refused, and a
 //!   session with a credential ends at `--max-session`.
-//! - Publishing under the owned roots is limited to the client's own paths.
+//! - Inside a peer area a client publishes only at its spot, and a grant
+//!   that publishes above one is refused, never cut.
 //! - A session that names a ticket holds its pull through
 //!   [`Access::pull_ticket`].
 //!
@@ -20,24 +21,21 @@
 //! changed decisions: an identified client gets a GOAWAY, an unidentified
 //! client's lease is updated in place.
 
-use std::{sync::Arc, time::SystemTime};
+use std::{sync::atomic::Ordering, time::SystemTime};
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant, PathOwnership, SessionRequest,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, PeerAreas, SessionRequest,
     policy::{self, DynPolicy, Event, PeerRequest, Rejection},
 };
-use moq_ext_access::{
-    owns_path,
-    policy::{Chain, decide_within},
-};
+use moq_ext_access::policy::{Chain, decide_within};
 use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tracing::{debug, warn};
 
 use crate::{
-    Access, AccessMode, Error, paths,
+    Access, AccessMode, Error,
     pull::{self, Client, Pulls},
     tokens::check_token_expiry,
 };
@@ -55,39 +53,34 @@ pub(crate) struct Anonymous {
     open: bool,
     /// The `--auth-public-*` prefixes, rooted at `/`.
     public: Grant,
-    /// Whether an identified client also publishes at its own paths (`--auth-own-paths everyone`).
+    /// Whether an identified client also publishes at its spots (`--auth-own-paths everyone`).
     own_paths: bool,
-    /// The rule that names each client's own paths.
-    paths: Arc<dyn PathOwnership<EndpointId>>,
+    /// The relay's peer areas, which place each client's spots.
+    areas: PeerAreas,
 }
 
 impl Anonymous {
     /// Returns the rule of an open relay, or of a private one with the `public` area.
-    pub(crate) fn new(
-        open: bool,
-        public: Grant,
-        own_paths: bool,
-        paths: Arc<dyn PathOwnership<EndpointId>>,
-    ) -> Self {
+    pub(crate) fn new(open: bool, public: Grant, own_paths: bool, areas: PeerAreas) -> Self {
         Self {
             open,
             public,
             own_paths,
-            paths,
+            areas,
         }
     }
 
     /// Returns the grant, rooted at `/`, for a session without a credential from `peer`, if identified.
     ///
     /// On an open relay every session reads everything, an identified client
-    /// publishes at its own paths and an unidentified one under [`ANON`]. On a
-    /// private relay a session gets the public area, plus own paths for an
+    /// publishes at its spots and an unidentified one under [`ANON`]. On a
+    /// private relay a session gets the public area, plus its spots for an
     /// identified client with `--auth-own-paths everyone`. `None` refuses the
     /// session.
     ///
-    /// Own paths here are those [`PathOwnership::owned_paths_in_domain`]
-    /// lists, which leave out every room: a client publishes in a room only
-    /// with a token that names it.
+    /// The spots here are those in the peer areas without groups, such as
+    /// `live/<id>`, which leave out every room: a client publishes in a room
+    /// only with a token that names it.
     // TODO(upstream): moq-relay checks an announcement only against the
     // grant's prefixes, and no prefix set covers a client's path in every
     // room. If moq-relay could check an announcement by its owner, an open
@@ -95,7 +88,7 @@ impl Anonymous {
     // path in every room too.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
         let own = peer
-            .map(|peer| self.paths.owned_paths_in_domain(&peer, &Prefixes::all()))
+            .map(|peer| self.areas.ungrouped_spots(&peer))
             .unwrap_or_default();
         if self.open {
             let publish = match peer {
@@ -129,17 +122,56 @@ pub(crate) struct HeldPull {
 }
 
 impl Access {
+    /// Returns `publish`, a grant relative to `root`, cut to `peer`'s spots in the relay's peer areas.
+    ///
+    /// `root` is `""` for an absolute grant, and a prefix that makes no valid
+    /// path under it is dropped. `None` stands for an unidentified client,
+    /// which has no spot.
+    ///
+    /// Pass the grant as the policy decided it, never one rooted elsewhere: a
+    /// token for every path, read relative to `/rooms/abc`, grants
+    /// `rooms/abc` there although it names no room, so a cut of that grant
+    /// would let the client publish in any room it dials.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a grant that publishes above a peer area, which is never cut.
+    pub(crate) fn cut_publish(
+        &self,
+        peer: Option<&EndpointId>,
+        publish: &Prefixes,
+        root: &str,
+    ) -> Result<Prefixes, Rejection> {
+        let absolute: Prefixes = publish
+            .iter()
+            .filter_map(|prefix| prefix.rooted(root).ok())
+            .collect();
+        match self.areas().cut_publish(peer, &absolute) {
+            Ok(cut) => Ok(cut.rebase(root)),
+            Err(err) => {
+                let peer = peer.map(|peer| peer.fmt_short().to_string());
+                // A client can trigger this by connecting, so it warns once.
+                if self.warned_grant_above_area.swap(true, Ordering::Relaxed) {
+                    debug!(?peer, %err, "refusing a grant that publishes above a peer area");
+                } else {
+                    warn!(?peer, %err, "refusing a grant that publishes above a peer area; later refusals log at debug");
+                }
+                Err(Rejection::new(err.to_string()))
+            }
+        }
+    }
+
     /// Decides an unidentified client's session at `path`.
     ///
-    /// Returns the grant relative to `path`, with publishing under the owned
-    /// roots removed, and the token's expiry. The caller applies
-    /// `--max-session`.
+    /// Returns the grant relative to `path`, with publishing in peer areas
+    /// removed, and the token's expiry. The caller applies `--max-session`.
     ///
     /// # Errors
     ///
     /// Rejects a credential the relay cannot verify (retryably while the key
-    /// file is unusable), an rcan chain, a grant the own-paths rule leaves
-    /// empty, and a session without a credential the relay has no rule for.
+    /// file is unusable), an rcan chain, a grant that publishes above a peer
+    /// area, one that publishes only in peer areas and reads nothing, and a
+    /// session without a credential the relay has no rule for.
     pub(crate) fn decide_unidentified(
         &self,
         session: &SessionRequest,
@@ -155,20 +187,17 @@ impl Access {
                 .ok_or_else(|| Rejection::new(NO_TOKEN))?;
             moq_auth::Grant::new(grant.publish.rebase(path), grant.subscribe.rebase(path))
         };
-        // An unidentified client has no own paths, so it publishes nothing
-        // under the owned roots. moq-relay roots the grant at its own root or
-        // the dialed path.
+        // moq-relay roots the grant at its own root or the dialed path, and
+        // whether it lies above a peer area depends on that root.
         let root = grant.root.clone().unwrap_or_else(|| path.to_owned());
         let granted = !grant.publish.path.is_empty();
-        grant.publish.path =
-            paths::own_publish(self.paths(), &grant.publish.path, &root, &Prefixes::new());
+        grant.publish.path = self.cut_publish(None, &grant.publish.path, &root)?;
         if granted && grant.publish.path.is_empty() && grant.subscribe.path.is_empty() {
             // A clearer reason than moq-relay's refusal of an empty grant.
-            return Err(Rejection::new(format!(
-                "the token grants publishing only under {}, where only identified (iroh) \
-                 clients publish, at their own paths, and nothing else",
-                paths::domain_roots(self.paths(), "or"),
-            )));
+            return Err(Rejection::new(
+                "the token grants publishing only in peer areas, where only identified (iroh) \
+                 clients publish, at their spots, and nothing else",
+            ));
         }
         Ok(grant)
     }
@@ -304,12 +333,13 @@ fn raw_name(path: &str) -> &str {
 ///
 /// # Errors
 ///
-/// Fails with [`Error::NotOwner`] for a ticket whose peer may not claim its
-/// path under `paths`, see [`owns_path`]. Pulling it would let one peer's
+/// Fails with [`Error::NotOwner`] for a ticket whose path lies outside its
+/// peer's spots in the peer areas without groups of `areas`, see
+/// [`PeerAreas::owns_ungrouped_spot`]. Pulling it would let one peer's
 /// broadcast pass for another's.
 pub(crate) fn requested_ticket(
     path: &str,
-    paths: &dyn PathOwnership<EndpointId>,
+    areas: &PeerAreas,
 ) -> Result<Option<(String, BroadcastTicket)>, Error> {
     let raw = raw_name(path);
     let (name, ticket) = match raw.parse::<BroadcastTicket>() {
@@ -324,7 +354,7 @@ pub(crate) fn requested_ticket(
             (name, ticket)
         }
     };
-    if !owns_path(paths, &ticket.publisher(), ticket.path().as_str()) {
+    if !areas.owns_ungrouped_spot(&ticket.publisher(), ticket.path().as_str()) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
             peer: ticket.publisher(),
@@ -335,9 +365,16 @@ pub(crate) fn requested_ticket(
 
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::{LivePaths, PathConvention};
+    use iroh_live_node::PeerArea;
 
     use super::*;
+
+    /// Returns the relay's default peer areas.
+    fn areas() -> PeerAreas {
+        crate::AuthConfig::default()
+            .peer_areas()
+            .expect("the defaults")
+    }
 
     /// Returns the grant on an open relay for an unidentified client that dialed `path`.
     fn unidentified_open_grant(path: &str) -> Result<moq_auth::Grant, policy::Rejection> {
@@ -347,13 +384,12 @@ mod tests {
         access.decide_unidentified(&SessionRequest::new(path), path, Event::Connect)
     }
 
-    /// The open mode reads everything and publishes at own paths, or under `anon/` for unidentified clients.
+    /// The open mode reads everything and publishes at spots, or under `anon/` for unidentified clients.
     #[test]
     fn the_open_rule_is_one_for_both_kinds() {
-        let open = Anonymous::new(true, Grant::nothing(), false, paths::default_paths());
+        let open = Anonymous::new(true, Grant::nothing(), false, areas());
         let peer = iroh::SecretKey::generate().public();
-        let relay =
-            Grant::publish_under(paths::default_paths().owned_paths(&peer, &Prefixes::all()));
+        let relay = Grant::publish_under(areas().ungrouped_spots(&peer));
         assert_eq!(open.grant(Some(peer)), Some(relay.clone()));
         assert!(
             !relay.allows_publish(&format!("rooms/abc/{peer}/cam")),
@@ -365,7 +401,7 @@ mod tests {
         assert!(unidentified.allows_subscribe("live/someone/cam"));
     }
 
-    /// On a private relay both kinds get the public area, and identified clients their own paths.
+    /// On a private relay both kinds get the public area, and identified clients their spots.
     #[test]
     fn the_public_area_is_one_for_both_kinds() {
         let demo: Prefix = "demo".parse().expect("a prefix");
@@ -374,12 +410,12 @@ mod tests {
             publish: demo.into(),
             expires: None,
         };
-        let area = Anonymous::new(false, public.clone(), true, paths::default_paths());
+        let area = Anonymous::new(false, public.clone(), true, areas());
         let peer = iroh::SecretKey::generate().public();
         assert_eq!(area.grant(None), Some(public));
         let identified = area.grant(Some(peer)).expect("admitted");
         assert!(identified.allows_publish(&format!("live/{peer}/cam")));
-        let own_only = Anonymous::new(false, Grant::nothing(), true, paths::default_paths());
+        let own_only = Anonymous::new(false, Grant::nothing(), true, areas());
         assert_eq!(
             own_only.grant(None),
             None,
@@ -439,7 +475,7 @@ mod tests {
     #[test]
     fn a_browser_at_a_ticket_path_publishes_nothing() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
-        let path = LivePaths::default().path_for(peer, "cam").expect("a path");
+        let path = PeerArea::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
         let grant = unidentified_open_grant(&format!("/{ticket}")).expect("a grant");
         assert!(grant.publish.path.is_empty());
@@ -453,7 +489,7 @@ mod tests {
     #[test]
     fn a_browser_cannot_publish_at_a_pulled_name() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
-        let path = LivePaths::default().path_for(peer, "cam").expect("a path");
+        let path = PeerArea::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
         let full = ticket.to_string();
         let bare = full.strip_prefix("ilv1:").expect("a ticket prefix");
@@ -466,29 +502,27 @@ mod tests {
     fn a_requested_ticket_must_name_its_paths_owner() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
-        let own = LivePaths::default().path_for(peer, "cam").expect("a path");
+        let own = PeerArea::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, own.clone());
-        let (_, found) = requested_ticket(&format!("/{ticket}"), &*paths::default_paths())
+        let (_, found) = requested_ticket(&format!("/{ticket}"), &areas())
             .expect("an owned ticket")
             .expect("a ticket");
         assert_eq!(found.publisher(), peer);
 
         let forged = BroadcastTicket::at(mallory, own);
-        let err = requested_ticket(&format!("/{forged}"), &*paths::default_paths())
-            .expect_err("a forged owner");
+        let err = requested_ticket(&format!("/{forged}"), &areas()).expect_err("a forged owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         let custom =
             BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
-        let err = requested_ticket(&format!("/{custom}"), &*paths::default_paths())
-            .expect_err("no verifiable owner");
+        let err =
+            requested_ticket(&format!("/{custom}"), &areas()).expect_err("no verifiable owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         // A room path names its member, but a member never offers it to a pull.
         let room = BroadcastTicket::at(
             peer,
             moq_net::Path::new(&format!("rooms/abc/{peer}/cam")).expect("a path"),
         );
-        let err = requested_ticket(&format!("/{room}"), &*paths::default_paths())
-            .expect_err("a room path");
+        let err = requested_ticket(&format!("/{room}"), &areas()).expect_err("a room path");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
     }
 

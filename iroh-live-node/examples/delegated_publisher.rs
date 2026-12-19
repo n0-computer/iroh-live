@@ -75,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Alice's node admitted the device with the chain's capability. It may
     // take a moment for the session to register on alice's side.
-    // The session grant is the policy's, cut to the node's ownership rule.
+    // The session grant is the policy's, cut to the peer's spots.
     // Until the policy decides, the session grants nothing.
     let grant = loop {
         if let Some(grant) = alice

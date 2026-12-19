@@ -10,6 +10,11 @@ use serde::{Deserialize, Serialize};
 /// The first segment of every room path.
 const ROOMS_ROOT: &str = "rooms";
 
+/// Returns `rooms`, the prefix of the rooms peer area.
+pub(crate) fn rooms_prefix() -> Prefix {
+    Prefix::try_from(ROOMS_ROOT).expect("a valid prefix")
+}
+
 /// The key derivation context of a room's gossip topic.
 const TOPIC_CONTEXT: &str = "iroh-live room gossip topic v1";
 
@@ -104,11 +109,11 @@ impl RoomId {
 
     /// Returns `rooms/<room id>` as a [`Prefix`], to trust a media relay with the room.
     ///
-    /// Pass it to [`MediaRelayConfig::with_trusted_root`] to send the room's
+    /// Pass it to [`MediaRelayConfig::with_trusted_prefix`] to send the room's
     /// broadcasts through that media relay, as the [crate docs](crate)
     /// describe.
     ///
-    /// [`MediaRelayConfig::with_trusted_root`]: iroh_live_node::MediaRelayConfig::with_trusted_root
+    /// [`MediaRelayConfig::with_trusted_prefix`]: iroh_live_node::MediaRelayConfig::with_trusted_prefix
     ///
     /// # Examples
     ///
@@ -118,7 +123,7 @@ impl RoomId {
     ///
     /// let relay = iroh::SecretKey::generate().public();
     /// let room_id = RoomTicket::generate().room_id();
-    /// let config = MediaRelayConfig::iroh(relay).with_trusted_root(room_id.prefix());
+    /// let config = MediaRelayConfig::iroh(relay).with_trusted_prefix(room_id.prefix());
     /// # drop(config);
     /// ```
     #[must_use]

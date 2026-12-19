@@ -357,9 +357,9 @@ async fn room_broadcasts_are_private() {
         .await
         .expect("a member subscribes");
 
-    // The outsider lets every peer publish under `rooms`, so only the
-    // audience of a's room broadcast keeps it out.
-    let outsider = Peer::spawn_granting(&["rooms"]).await;
+    // The outsider lets every peer publish under the room's root, so only
+    // the audience of a's room broadcast keeps it out.
+    let outsider = Peer::spawn_granting(&[room_a.ticket().room_id().root().as_str()]).await;
     tokio::time::timeout(TIMEOUT, outsider.node.subscribe(public.path()).from(a))
         .await
         .expect("timed out")

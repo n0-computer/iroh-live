@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use common::{Peer, endpoint, ends, eventually, has_session_with, publish, reading, step};
+use common::{Peer, endpoint, ends, eventually, has_session_with, live, publish, reading, step};
 use iroh::{Endpoint, EndpointId};
 use iroh_live_node::{
     Audience, ConnectOpts, Direction, Error, Grant, Node, NodeConfig, Session,
@@ -57,7 +57,7 @@ async fn an_expiring_authorization_narrows_the_live_session() {
     )))
     .await;
     let bob = Peer::spawn().await;
-    // A path bob does not own, so no read claims it for him.
+    // A path outside every peer area, which the read claims for bob while it lives.
     let cam = publish(&bob.node, "board/cam", Audience::Granted).expect("publish");
 
     let subscription = step(
@@ -88,6 +88,8 @@ async fn an_expiring_authorization_narrows_the_live_session() {
         alice.node.decided_grant(bob.id()) == Some(Grant::subscribe_only())
     })
     .await;
+    // The ended read still holds its claim until it drops.
+    drop(subscription);
     assert_eq!(
         session.grant(),
         Grant::subscribe_only(),
@@ -107,14 +109,20 @@ async fn an_expiring_authorization_narrows_the_live_session() {
         has_session_with(&alice.node, bob.id()),
         "narrowed, not closed"
     );
-    // The narrower grant holds for a new read too.
-    let err = step(
+    // A new read that names bob claims the path for him again, whatever the policy grants.
+    let again = step(
         "subscribe again",
         alice.node.subscribe(cam.path()).from(bob.id()),
     )
     .await
-    .expect_err("bob may no longer publish");
-    assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
+    .expect("the read claims the path");
+    assert!(
+        again
+            .session()
+            .expect("a session")
+            .grant()
+            .allows_publish(cam.path().as_str())
+    );
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -158,7 +166,7 @@ async fn a_rejection_at_expiry_closes_the_sessions_with_its_code() {
 #[tokio::test]
 #[traced_test]
 async fn reauthorize_all_decides_every_peer_again() {
-    let grant = Arc::new(Mutex::new(Grant::everything()));
+    let grant = Arc::new(Mutex::new(live()));
     let current = grant.clone();
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
         move |_request: &PeerRequest| Ok(current.lock().expect("poisoned").clone()),
@@ -206,7 +214,7 @@ async fn reauthorize_decides_one_peer_again() {
                 .entry(*request.peer())
                 .or_default() += 1;
             if allowed.lock().expect("poisoned").contains(request.peer()) {
-                Ok(Grant::everything())
+                Ok(live())
             } else {
                 Err(Rejection::new("not a contact"))
             }
@@ -247,10 +255,7 @@ async fn reauthorize_decides_one_peer_again() {
         1,
         "bob is not asked again"
     );
-    assert_eq!(
-        alice.node.decided_grant(bob.id()),
-        Some(Grant::everything())
-    );
+    assert_eq!(alice.node.decided_grant(bob.id()), Some(live()));
     assert!(
         sessions[0].connection().close_reason().is_none(),
         "bob stays"
@@ -286,7 +291,7 @@ async fn a_queue_asks_the_application_to_reauthorize() {
             let event = pending.request().event();
             seen.lock().expect("poisoned").push(event);
             match event {
-                Event::Connect => pending.admit(Grant::everything()),
+                Event::Connect => pending.admit(live()),
                 Event::Reauthorize => pending.admit(Grant::subscribe_only()),
             }
         }
@@ -354,7 +359,7 @@ impl Policy<EndpointId> for Gated {
             self.gate.notified().await;
         }
         match admitted {
-            true => Ok(Grant::everything()),
+            true => Ok(live()),
             false => Err(Rejection::new("rejected")),
         }
     }
@@ -408,7 +413,7 @@ async fn a_session_decided_before_a_rejection_does_not_undo_it() {
         alice
             .node
             .decided_grant(bob)
-            .is_none_or(|current| current != Grant::everything())
+            .is_none_or(|current| current != live())
     })
     .await;
     step("the slow session closes", slow_session.closed()).await;
@@ -486,7 +491,7 @@ impl Policy<EndpointId> for Contacts {
             self.gate.notified().await;
         }
         match contact {
-            true => Ok(Grant::everything()),
+            true => Ok(live()),
             false => Err(Rejection::new("not a contact")),
         }
     }
@@ -504,7 +509,7 @@ impl Policy<EndpointId> for Slow {
         if request.event() != Event::Connect && self.rejecting.load(Ordering::SeqCst) {
             return Err(Rejection::new("revoked"));
         }
-        Ok(Grant::everything())
+        Ok(live())
     }
 }
 
@@ -546,7 +551,7 @@ async fn an_expired_authorization_narrows_before_a_slow_answer() {
             match pending.request().event() {
                 Event::Connect => pending.admit(Grant {
                     expires: Some(SystemTime::now() + Duration::from_millis(300)),
-                    ..Grant::everything()
+                    ..live()
                 }),
                 _ => {
                     slow.spawn(async move {
@@ -612,7 +617,7 @@ async fn a_full_queue_keeps_the_sessions_and_asks_again() {
                     .insert(*pending.request().peer());
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            pending.admit(Grant::everything());
+            pending.admit(live());
         }
     }));
     let mut peers = Vec::new();
@@ -664,7 +669,7 @@ impl Policy<EndpointId> for SlowOnce {
         {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        Ok(Grant::everything())
+        Ok(live())
     }
 }
 
@@ -697,10 +702,7 @@ async fn a_redecide_that_times_out_keeps_the_session() {
         session.connection().close_reason().is_none(),
         "the timeout closed the session"
     );
-    assert_eq!(
-        alice.node.decided_grant(bob.id()),
-        Some(Grant::everything())
-    );
+    assert_eq!(alice.node.decided_grant(bob.id()), Some(live()));
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -714,7 +716,7 @@ async fn an_expiry_beyond_the_clock_is_never() {
         |_request: &PeerRequest| {
             Ok(Grant {
                 expires: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::MAX / 4)),
-                ..Grant::everything()
+                ..live()
             })
         },
     )))
@@ -798,7 +800,7 @@ async fn a_shutdown_during_a_held_reauthorize_finishes() {
     let _answering = n0_future::task::AbortOnDropHandle::new(tokio::spawn(async move {
         while let Some(pending) = queue.next().await {
             match pending.request().event() {
-                Event::Connect => pending.admit(Grant::everything()),
+                Event::Connect => pending.admit(live()),
                 // Never answered while the test runs.
                 _ => holding.lock().expect("poisoned").push(pending),
             }

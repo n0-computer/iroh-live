@@ -15,13 +15,14 @@ read everything, and publish into the node only what the node reads from it.
 | publish, or watch tickets | nothing |
 | push to a media relay, or have a media relay pull a broadcast ticket | nothing |
 | be rung for one-to-one calls | nothing: a running `CallService` reads each peer's call side |
-| run rooms | nothing: each room's peer group grants its members their room paths |
-| name broadcasts with a convention of your own | `with_paths(convention)` |
+| run rooms | the peer area `rooms/{group}/{peer}`, which `RoomsNode` declares for you |
+| place names in another home area, or declare peer areas of your own | `with_home_area(prefix)`, `with_peer_areas(areas)` |
 | admit only some peers, or ask a person | `with_policy(..)`, such as `Open(Grant::subscribe_only()).filter(..)` |
 
-A subscription to a path its publisher owns, such as `live/<its id>/cam`
-with the default convention, lets the publisher publish that path for as
-long as the subscription lives, whatever the policy grants. So two default
+A subscription with a publisher, such as one to `live/<its id>/cam` or one
+with `.from(peer)` or a ticket, lets the publisher publish that path for as
+long as the subscription lives, whatever the policy grants, where the path
+lies in the publisher's own spot or outside the node's peer areas. So two default
 nodes read each other, and a peer announces nothing into a node that the
 node does not read, unless the policy grants more. That added path is a
 *claim*: a node holds at most 64 claimed paths, and 16 KiB of them, per
@@ -39,7 +40,7 @@ closes the session. Policies compose: `Open(grant)`, a filter such as a
 contact list, a queue that asks a person, or a token verifier.
 
 ```rust,ignore
-// Admits only contacts, each to read everything and publish at its own live paths.
+// Admits only contacts, each to read everything and publish only what the node reads from it.
 let config = NodeConfig::default()
     .with_policy(
         Open(Grant::subscribe_only())
@@ -47,21 +48,21 @@ let config = NodeConfig::default()
     );
 ```
 
-The node then cuts every grant to its ownership rule, which is its
-convention, `live/<id>/...` by default. Inside the rule's *domain*, `live`
-for the live paths, a peer publishes only at its own paths, whatever the
-policy or a claim grants. A grant prefix above the domain, such as the
-empty prefix of `Grant::everything()`, keeps only the peer's own paths and
-loses everything else, since a prefix set cannot leave a subtree out. So a
-policy that grants the domain, `Grant::publish_under("live")`, lets each
-peer publish at all its own paths. To let peers publish elsewhere, grant
-prefixes beside the domain, such as `studio`.
+The node then cuts every grant to the peer's spots in its
+[peer areas](paths.md#peer-areas-and-spots), `live/<id>` by default. Inside a
+peer area a peer publishes only at its spot, whatever the policy or a claim
+grants. A grant of an area's root, `Grant::publish_under("live")`, lets each
+peer publish at its spot there. A grant prefix above a peer area, such as the
+empty prefix of `Grant::everything()`, is refused with the session, since a
+prefix set cannot leave the other peers' spots out. To let peers publish
+elsewhere, grant prefixes beside the areas, such as `studio`.
 
 The node's [peer groups](peer-groups.md) add to what the policy grants. A
-member reads under its peer group's root and publishes at its own paths
-there on any session the policy admits, and so a
-node that runs rooms lets each room member publish into that room. To keep
-a member out, reject its session.
+member reads under its peer group's root and publishes at its spot there on
+any session the policy admits, and so a node that runs rooms lets each room
+member publish into that room. While the peer group lives, a peer outside it
+publishes nothing there, whatever the policy grants. To keep a member out,
+reject its session.
 
 ## Audience
 
@@ -105,20 +106,20 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
 
 - The transport proves each peer's endpoint id. Nothing else a peer sends is
   authentic unless a token signs it.
-- A peer cannot pose as another publisher. Inside the domain of the
-  node's ownership rule, every grant is cut to the peer's *own paths*, the
-  paths the rule gives it, `live/<id>/...` by default. A peer group keeps
-  each peer to `<root>/<its id>/...` under its root, and adds
-  those paths for its members to every session the policy admits, see
-  [Peer groups](peer-groups.md).
+- A peer cannot pose as another publisher. Inside a peer area, every grant
+  is cut to the peer's *spot*, `live/<id>` by default. A peer group keeps
+  its members to `<root>/<their id>` under its root, adds those spots for
+  its members to every session the policy admits, and keeps every other
+  peer out, see [Peer groups](peer-groups.md).
 - A relay link sees every `Granted` publication, and may forward it to anyone
   the media relay admits. Attach only media relays that keep each publisher
-  to its own paths. `iroh-live-relay` admits anyone when it is open, and
+  to its own spot. `iroh-live-relay` admits anyone when it is open, and
   only token holders and its public area when it is private.
-- A read that trusts no media relay subscribes with `Via::Direct`, which
-  takes the broadcast only over a session with its publisher. Under a peer
-  group's root every read goes over the member's session, or that of a
-  media relay attached as trusted.
+- A read with a publisher takes the publisher's own sessions and the media
+  relays trusted for its path, `live` by default and any prefix named with
+  `MediaRelayConfig::with_trusted_prefix`. `Via::Direct` takes the
+  publisher's sessions only. An untrusted media relay's announcements in an
+  ungrouped peer area never enter the route table.
 - A broadcast ticket is not a secret. A room ticket is: anyone who has it
   can join and read the room.
 - A JWT is a bearer token: anyone who holds it may use it. An rcan chain
@@ -127,7 +128,7 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
 
 ## Where to go next
 
-- [Paths and tickets](paths.md) explains conventions, ownership and the
+- [Paths and tickets](paths.md) explains peer areas, spots and the
   publication handle.
 - [Control access](../advanced/control-access.md) has recipes: an open LAN,
   contacts only, asking the user, and tokens.

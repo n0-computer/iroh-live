@@ -9,7 +9,7 @@ use std::{
 };
 
 use common::{
-    Peer, TIMEOUT, announced, ends, eventually, has_session_with, publish, publish_from,
+    Peer, TIMEOUT, announced, ends, eventually, has_session_with, live, publish, publish_from,
     read_counter, reading, retracted, session_with, stays_pending, step,
 };
 use iroh::{EndpointId, endpoint::PathId};
@@ -845,7 +845,7 @@ async fn a_session_waiting_in_the_queue_does_not_hold_up_shutdown() {
         .expect("a request");
     step("the shutdown ends", alice.node.shutdown()).await;
     // Too late: the node refused the session at shutdown.
-    pending.admit(Grant::everything());
+    pending.admit(live());
     match step("bob's dial ends", dialing).await.expect("task") {
         Err(_) => {}
         Ok(session) => {

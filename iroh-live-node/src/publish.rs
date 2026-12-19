@@ -19,8 +19,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
 use crate::{
-    BroadcastTicket, Error, LivePaths, Node, PathConvention, PeerGroupId,
+    BroadcastTicket, Error, Node, PeerGroupId,
     node::Shared,
+    peer_area::spot_path,
     peer_group::PeerGroup,
     state::{PublicationEntry, State},
 };
@@ -35,8 +36,8 @@ pub(crate) type ResolvedAudience = moq_ext_access::ResolvedAudience<EndpointId>;
 
 /// A builder for a single publication, from [`Node::publish`] or [`Node::publish_at`].
 ///
-/// By default the broadcast goes to `live/<this node's id>/<name>`, or
-/// wherever the node's [convention](crate::NodeConfig::with_paths) puts the name.
+/// By default the broadcast goes to `live/<this node's id>/<name>`, or to
+/// this node's spot in its [home area](crate::NodeConfig::with_home_area).
 /// Its audience is then [`Audience::Granted`]: every session whose grant
 /// covers the path sees it, attached media relays included.
 ///
@@ -65,21 +66,21 @@ pub struct PublishBuilder<'a> {
     node: &'a Node,
     place: Place,
     audience: Audience,
-    /// The paths of the peer group last chosen as the audience, which then place the name.
-    peer_group: Option<LivePaths>,
+    /// The root of the peer group last chosen as the audience, which then places the name.
+    peer_group: Option<Path>,
 }
 
 /// Where a [`PublishBuilder`] puts its broadcast.
 #[derive(Debug)]
 enum Place {
-    /// A name, for the node's convention to place.
+    /// A name, for the home area or a peer group to place.
     Named(String),
     /// Exactly this path, or the error from parsing it.
     At(Result<Path, Error>),
 }
 
 impl<'a> PublishBuilder<'a> {
-    /// Returns a builder that places `name` with the node's convention.
+    /// Returns a builder that places `name` in this node's spot in its home area.
     pub(crate) fn named(node: &'a Node, name: &str) -> Self {
         Self {
             node,
@@ -102,10 +103,10 @@ impl<'a> PublishBuilder<'a> {
     /// Publishes into `peer_group` at `<root>/<this node's id>/<name>`, for [`PeerGroup::publish`].
     ///
     /// A later [`audience`](Self::audience) replaces the peer group, and the
-    /// node's convention places the name again.
+    /// home area places the name again.
     pub(crate) fn in_peer_group(self, peer_group: &PeerGroup) -> Self {
         let mut builder = self.audience(peer_group.audience());
-        builder.peer_group = Some(peer_group.paths().clone());
+        builder.peer_group = Some(peer_group.root().clone());
         builder
     }
 
@@ -114,7 +115,7 @@ impl<'a> PublishBuilder<'a> {
     /// [`Publication::set_audience`] changes it later.
     ///
     /// On a [`PeerGroup::publish`] builder it replaces the peer group, so the
-    /// name goes where the node's convention puts it.
+    /// name goes to this node's spot in its home area.
     pub fn audience(mut self, audience: Audience) -> Self {
         self.audience = audience;
         self.peer_group = None;
@@ -172,13 +173,10 @@ impl<'a> PublishBuilder<'a> {
         let node = self.node;
         let path = match self.place {
             Place::At(path) => path?,
-            Place::Named(name) => {
-                check_name(&name)?;
-                match &self.peer_group {
-                    Some(paths) => paths.path_for(node.id(), &name)?,
-                    None => node.shared.paths.path_for(node.id(), &name)?,
-                }
-            }
+            Place::Named(name) => match &self.peer_group {
+                Some(root) => spot_path(root.as_str(), node.id(), &name)?,
+                None => node.path_for(node.id(), &name)?,
+            },
         };
         node.warn_if_unreachable(&path);
         let (core, body) = publish(&node.shared, path, self.audience, fill)?;
@@ -631,7 +629,7 @@ mod tests {
     use n0_watcher::Watcher;
 
     use super::*;
-    use crate::NodeConfig;
+    use crate::{NodeConfig, test_util::with_groups};
 
     async fn node(config: NodeConfig) -> Node {
         Node::new(crate::test_util::endpoint().await, config)
@@ -668,7 +666,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_places_the_name_with_the_nodes_convention_for_everyone() {
+    async fn publish_places_the_name_in_the_home_area_for_everyone() {
         let node = node(NodeConfig::default()).await;
         let cam: Publication = node.publish("cam").build().expect("publish");
         assert_eq!(cam.path().as_str(), format!("live/{}/cam", node.id()));
@@ -712,13 +710,13 @@ mod tests {
         node.shutdown().await;
     }
 
-    /// The audience chosen last places a name: a peer group's root, or the node's convention.
+    /// The audience chosen last places a name: a peer group's root, or the home area.
     #[tokio::test]
     async fn the_last_audience_places_the_name() {
-        let node = node(NodeConfig::default()).await;
+        let node = node(with_groups(NodeConfig::default())).await;
         let (first, second) = (
-            node.peer_group("first").expect("a peer group"),
-            node.peer_group("second").expect("a peer group"),
+            node.peer_group("groups/first").expect("a peer group"),
+            node.peer_group("groups/second").expect("a peer group"),
         );
         let in_second: Publication = node
             .publish("cam")
@@ -746,8 +744,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_peer_group_publishes_as_the_builder_does() {
-        let node = node(NodeConfig::default()).await;
-        let group = node.peer_group("party").expect("a peer group");
+        let node = node(with_groups(NodeConfig::default())).await;
+        let group = node.peer_group("groups/party").expect("a peer group");
         let cam: Publication = group.publish("cam").build().expect("publish");
         let path = cam.path().clone();
         drop(cam);

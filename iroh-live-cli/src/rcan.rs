@@ -9,7 +9,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use iroh_live::node::policy::{Chain, ChainError, MoqCapability};
+use iroh_live::{
+    PeerArea,
+    node::policy::{Chain, ChainError, MoqCapability},
+};
 use moq_net::Prefixes;
 use n0_error::{Result, anyerr};
 
@@ -69,11 +72,23 @@ fn expiry_after(ttl: Duration) -> Result<SystemTime> {
         .ok_or_else(|| anyerr!("--ttl {} is too long", humantime::format_duration(ttl)))
 }
 
+/// Returns the capability of `--all`: subscribe under every path, and publish under `live`.
+///
+/// A publish grant of every path lies above the peer areas, which nodes and
+/// iroh-live-relay refuse, so `--all` publishes only in the home area, where
+/// each holder publishes at its own spot.
+fn everything_but_publish() -> MoqCapability {
+    let live = PeerArea::default().prefix().clone();
+    MoqCapability::new()
+        .with_subscribe(Prefixes::all())
+        .with_publish(live)
+}
+
 /// Returns the chain `args` describe, issued with the principal's `key`.
 fn mint(key: &iroh::SecretKey, args: &RcanMintArgs) -> Result<Chain> {
     let capability = match args.all {
-        true if args.grant.pull => MoqCapability::all().with_pull(Prefixes::all()),
-        true => MoqCapability::all(),
+        true if args.grant.pull => everything_but_publish().with_pull(Prefixes::all()),
+        true => everything_but_publish(),
         false => capability(&args.grant)?,
     };
     if capability.subscribe.is_empty() && capability.publish.is_empty() {
@@ -343,17 +358,18 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("reads"), b"first");
     }
 
-    /// `--all` grants every path, and a binary chain file reads as the chain's token.
+    /// `--all` grants reading every path and publishing in `live`, and a binary chain file reads as the chain's token.
     #[test]
-    fn all_grants_everything() {
+    fn all_grants_reading_everything_and_publishing_live() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let (team, alice) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
         let mut issue = mint_args(alice.public());
         issue.all = true;
         let chain = mint(&team, &issue).expect("minted");
+        let live: Prefix = "live".parse().expect("a prefix");
         assert_eq!(
             chain.capability().grant(),
-            iroh_live::node::Grant::everything()
+            iroh_live::node::Grant::publish_under(live)
         );
         let path = chain_file(dir.path(), "alice.rcan", &chain.to_bytes());
         assert_eq!(read_token_file(&path).expect("a token"), chain.to_token());

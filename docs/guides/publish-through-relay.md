@@ -44,13 +44,15 @@ by its ticket, see [Watch in a browser](browsers.md).
 media relay. One limited with `.audience(Audience::peers(..))` never is. A publisher that does
 not need the media relay's other routes sets `MediaRelayMode::PublishOnly`.
 
-A stock `iroh-live-relay` accepts a client's pushes at its own paths only:
-`live/<id>/...`, and `rooms/<room id>/<id>/...` in a room its token names.
-Room broadcasts go only to a media relay attached as trusted, see
-[Rooms](../reference/relay.md#rooms) in its reference. A node on
-another convention, set with `NodeConfig::with_paths`, pushes its named
+A stock `iroh-live-relay` declares the peer areas `live/{peer}` and
+`rooms/{group}/{peer}`, so it accepts a client's pushes there at its spot
+only: `live/<id>/...`, and `rooms/<room id>/<id>/...` in a room its token
+names. Room broadcasts go only to a media relay attached as trusted, see
+[Rooms](../reference/relay.md#rooms) in its reference. A node with another
+home area, set with `NodeConfig::with_home_area`, pushes its named
 broadcasts there only where a token or a public prefix of the media relay
-grants their paths.
+grants their paths, or where the relay declares that area too with
+`--peer-area`.
 
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};

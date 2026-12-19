@@ -18,12 +18,11 @@ use std::{
 };
 
 use iroh::protocol::AcceptError;
-use iroh_live::{
-    LivePaths, PathConvention,
-    media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
+use iroh_live::media::{
+    PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video,
 };
 use iroh_live_node::{
-    Audience, Error, LinkKind, MediaRelayConfig, MediaRelayStatus, Refusal,
+    Audience, Error, LinkKind, MediaRelayConfig, MediaRelayStatus, PeerArea, PeerAreas, Refusal,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
@@ -378,6 +377,13 @@ pub(crate) fn lingering() -> Limits {
 /// How long an unwatched pull lingers in these tests.
 pub(crate) const PULL_LINGER: Duration = Duration::from_millis(200);
 
+/// Returns the peer areas of a relay with the default config: `live/{peer}` and `rooms/{group}/{peer}`.
+pub(crate) fn peer_areas() -> PeerAreas {
+    iroh_live_relay::AuthConfig::default()
+        .peer_areas()
+        .expect("the default peer areas are valid")
+}
+
 /// Binds a node for the relay-link tests.
 ///
 /// It only dials. Mount it with [`serve`] to accept sessions.
@@ -478,15 +484,29 @@ pub(crate) async fn browser_publishing(
     path: &str,
     token: &str,
 ) -> Box<dyn std::any::Any> {
+    browser_publishing_each(relay, &[path], token).await
+}
+
+/// Dials `relay` as a browser that publishes each of `paths` over one session with `token`, and returns what holds the session.
+pub(crate) async fn browser_publishing_each(
+    relay: &TestRelay,
+    paths: &[&str],
+    token: &str,
+) -> Box<dyn std::any::Any> {
     let browser = moq_tokio::origin::spawn();
-    let route = browser
-        .route(path, origin::RouteOptions::default())
-        .expect("broadcast");
+    let routes: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            browser
+                .route(*path, origin::RouteOptions::default())
+                .expect("broadcast")
+        })
+        .collect();
     let mut url = relay.url();
     url.query_pairs_mut().append_pair("jwt", token);
     let connection = noq_client().with_publisher(browser.consume()).connect(url);
     let session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
-    Box::new((browser, route, session))
+    Box::new((browser, routes, session))
 }
 
 /// Returns the config of a relay with a public area: sessions without a token read and publish under `demo/`.

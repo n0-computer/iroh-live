@@ -784,13 +784,13 @@ mod window {
 
     #[cfg(test)]
     mod tests {
-        use iroh_live::LivePaths;
+        use iroh_live::PeerArea;
 
         use super::{REDIAL_WAIT, REDIAL_WAIT_MAX, Refused, back_label};
 
         fn refused(strikes: u32) -> Refused {
             Refused {
-                ticket: LivePaths::default()
+                ticket: PeerArea::default()
                     .ticket_for(iroh::SecretKey::generate().public(), "hello")
                     .expect("a valid broadcast name"),
                 strikes,

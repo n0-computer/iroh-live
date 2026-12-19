@@ -8,18 +8,18 @@ mod common;
 
 use std::time::Duration;
 
-use common::cluster;
+use common::{cluster, peer_areas};
 use iroh::SecretKey;
-use iroh_live::{BroadcastTicket, LivePaths};
-use iroh_live_node::test_util::endpoint;
+use iroh_live::BroadcastTicket;
+use iroh_live_node::{PeerArea, test_util::endpoint};
 use iroh_live_relay::{
-    Error, default_paths,
+    Error,
     pull::{Client, Limits, PullGuard, Pulls},
 };
 
 /// Returns a ticket to the `cam` broadcast of an endpoint nobody runs.
 fn ticket() -> BroadcastTicket {
-    LivePaths::default()
+    PeerArea::default()
         .ticket_for(SecretKey::generate().public(), "cam")
         .expect("a ticket")
 }
@@ -39,8 +39,8 @@ async fn the_relay_holds_at_most_its_total_of_pulls() {
     let (cluster, _driver) = cluster();
     let mut limits = Limits::default();
     limits.total = 2;
-    let pulls = Pulls::new(endpoint().await, cluster, default_paths())
-        .expect("a valid rule")
+    let pulls = Pulls::new(endpoint().await, cluster, peer_areas())
+        .expect("valid areas")
         .with_limits(limits);
     let (first, second, third) = (ticket(), ticket(), ticket());
 
@@ -57,8 +57,8 @@ async fn a_client_holds_at_most_its_share_of_pulls() {
     let (cluster, _driver) = cluster();
     let mut limits = Limits::default();
     limits.per_client = 2;
-    let pulls = Pulls::new(endpoint().await, cluster, default_paths())
-        .expect("a valid rule")
+    let pulls = Pulls::new(endpoint().await, cluster, peer_areas())
+        .expect("valid areas")
         .with_limits(limits);
     let (first, second, third) = (ticket(), ticket(), ticket());
     let client = browser(1);
@@ -86,8 +86,8 @@ async fn a_client_starts_new_dials_at_a_limited_rate() {
     let mut limits = Limits::default();
     limits.dial_burst = 2;
     limits.dial_interval = Duration::from_secs(3600);
-    let pulls = Pulls::new(endpoint().await, cluster, default_paths())
-        .expect("a valid rule")
+    let pulls = Pulls::new(endpoint().await, cluster, peer_areas())
+        .expect("valid areas")
         .with_limits(limits);
     let (first, second, third) = (ticket(), ticket(), ticket());
     let client = Client::Peer(SecretKey::generate().public());
@@ -113,8 +113,8 @@ async fn spellings_of_one_ticket_share_a_pull() {
     let (cluster, _driver) = cluster();
     let mut limits = Limits::default();
     limits.total = 1;
-    let pulls = Pulls::new(endpoint().await, cluster, default_paths())
-        .expect("a valid rule")
+    let pulls = Pulls::new(endpoint().await, cluster, peer_areas())
+        .expect("valid areas")
         .with_limits(limits);
     let ticket = ticket();
     let lower = ticket.to_string();

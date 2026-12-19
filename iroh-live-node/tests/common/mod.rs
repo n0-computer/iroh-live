@@ -63,6 +63,11 @@ impl Peer {
     }
 }
 
+/// Returns a grant to subscribe anywhere and publish at the holder's spot in `live`.
+pub(crate) fn live() -> Grant {
+    Grant::publish_under("live".parse::<Prefix>().expect("prefix"))
+}
+
 /// Returns a grant to subscribe anywhere and publish under `live/<peer>/` only.
 pub(crate) fn own_paths(peer: EndpointId) -> Grant {
     let own: Prefix = format!("live/{peer}").parse().expect("prefix");

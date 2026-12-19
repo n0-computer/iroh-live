@@ -1,19 +1,21 @@
 # Publish at your own path
 
 `Node::publish(name)` puts a broadcast at `live/<endpoint id>/<name>` and
-shows it to every granted session. This page places broadcasts elsewhere: under
-another root, with a path convention of your own, or at an exact path such as
-a space that a token grants. [Paths and tickets](../concepts/paths.md) explains the idea.
+shows it to every granted session. This page places broadcasts elsewhere: in
+another home area, in a peer area of your own, or at an exact path such as a
+space that a token grants. [Paths and tickets](../concepts/paths.md) explains
+the idea.
 
 ## In short
 
 ```rust,no_run
 # use iroh::EndpointId;
-# use iroh_live::{Audience, LivePaths, Node, PathConvention, Publication, media::LocalBroadcast};
+# use iroh_live::{Audience, Node, PeerArea, Publication, media::LocalBroadcast};
 # fn run(node: &Node, other: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 // studio/a/<this node's id>/monitor, to every granted session.
+let studio: PeerArea = "studio/a/{peer}".parse()?;
 let monitor: Publication<LocalBroadcast> = node
-    .publish_at(LivePaths::with_root("studio/a".parse()?).path_for(node.id(), "monitor")?)
+    .publish_at(studio.path_for(node.id(), "monitor")?)
     .build()?;
 // Exactly this path, visible to `other` only.
 let shared: Publication<LocalBroadcast> = node
@@ -29,19 +31,35 @@ let shared: Publication<LocalBroadcast> = node
 
 | Form | Path | For |
 |---|---|---|
-| `node.publish(name)` | the node's convention, `live/<id>/<name>` by default | most programs |
+| `node.publish(name)` | the node's spot in its home area, `live/<id>/<name>` by default | most programs |
 | `group.publish(name)` | `<root>/<id>/<name>` under the peer group's root | a [peer group](../concepts/peer-groups.md), for its members only |
-| `node.publish_at(path)` | exactly `path` | a path that names no publisher, such as a token space, or one of another convention |
+| `node.publish_at(path)` | exactly `path` | a path that names no publisher, such as a token space, or a spot in another peer area |
 
 `publish(name)` takes one segment. A name that is empty or holds a `/` fails
 with `Error::InvalidName`, so `node.publish("live/studio")` never lands at
 `live/<id>/live/studio` by mistake.
 
-## A convention of your own
+## Peer areas of your own
 
-`PathConvention` names a publisher's broadcast, and its `PathOwnership` half
-is the node's ownership rule: it decides which reads claim a path for their
-publisher, and cuts every grant inside its domain to the holder's own paths.
+`NodeConfig::with_peer_areas` declares the node's peer areas, and
+`NodeConfig::with_home_area` moves the home area, where `publish(name)`,
+`path_for`, `ticket_for` and calls place names. Inside each declared area a
+peer publishes into this node only at its spot, whatever the policy grants,
+and a policy grant above an area, such as the empty prefix, is refused.
+Declarations may not overlap, and the home area is always declared.
+
+```rust,no_run
+# use iroh_live::{NodeConfig, PeerAreas};
+# fn run() -> Result<(), Box<dyn std::error::Error>> {
+// live/{peer}, a per-member studio area, and a prefix no peer publishes in.
+let areas = PeerAreas::default()
+    .with_area("studio/a/{peer}".parse()?)?
+    .with_reserved("admin".parse()?)?;
+let config = NodeConfig::default().with_peer_areas(areas)?;
+# drop(config);
+# Ok(())
+# }
+```
 
 This program puts every peer's broadcasts at `stage/<endpoint id>/<name>`.
 Run `stage publish <viewer endpoint id>` on one machine and `stage watch
@@ -50,43 +68,16 @@ Run `stage publish <viewer endpoint id>` on one machine and `stage watch
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    Audience, EndpointConfig, Node, NodeConfig, PathConvention, PathOwnership, Publication, media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
-    moq_net::{Path, Prefix, Prefixes},
+    Audience, EndpointConfig, Node, NodeConfig, Publication,
+    media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
 };
-
-/// Puts a peer's broadcasts at `stage/<peer>/<name>`.
-#[derive(Debug, Clone)]
-struct StagePaths;
-
-impl PathConvention for StagePaths {
-    fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, iroh_live::node::Error> {
-        Ok(format!("stage/{publisher}/{name}").try_into()?)
-    }
-}
-
-impl PathOwnership<EndpointId> for StagePaths {
-    fn domain(&self) -> Prefixes {
-        Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
-    }
-
-    fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
-        let prefix: Prefix = format!("stage/{peer}").parse().expect("a valid prefix");
-        Prefixes::from(prefix).intersect(within)
-    }
-
-    fn owner_of(&self, path: &str) -> Option<EndpointId> {
-        let (peer, name) = path.strip_prefix("stage/")?.split_once('/')?;
-        let id: EndpointId = peer.parse().ok()?;
-        (id.to_string() == peer && !name.is_empty()).then_some(id)
-    }
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    // publish(name), calls and ticket_for use stage/<id>/<name>, and peers may
-    // publish into this node at their own stage paths.
-    let config = NodeConfig::default().with_paths(StagePaths)?;
+    // publish(name), calls and ticket_for use stage/<id>/<name>, and peers
+    // may publish into this node at their own spots under stage/.
+    let config = NodeConfig::default().with_home_area("stage".parse()?)?;
     let node = Node::new(endpoint.clone(), config);
     let router = node.mount(Router::builder(endpoint)).spawn();
     println!("our id: {}", node.id());
@@ -121,19 +112,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 A third node that dials the publisher cannot resolve the path, since the
 audience leaves it out.
 
-To use the convention for one publication only, on a node that keeps
-`live/` as its own, publish at its path:
-`node.publish_at(StagePaths.path_for(node.id(), "cam")?)`.
-Peers then publish into this node at `stage/` only if its ownership rule
-covers `stage/` too: `with_paths((LivePaths::default(), StagePaths))` names
-broadcasts with `LivePaths` and gives each peer its paths under both roots.
+To place one publication in another area, on a node that keeps `live` as its
+home, publish at its path:
+`node.publish_at(PeerArea::new("stage".parse()?).path_for(node.id(), "cam")?)`.
+A reader that declares `stage/{peer}` too keeps other peers out of that spot;
+one that does not reads `stage/...` as a path outside its peer areas, where
+its grant and its reads decide who may publish.
+
+A node that reads a peer area through a media relay trusts the relay for it
+with `MediaRelayConfig::with_trusted_prefix`, and the relay has to declare the
+same area: for iroh-live-relay, `--peer-area stage/{peer}`. A relay is trusted
+for `live` by default.
 
 ## A token space
 
 A space that a token grants, such as `spaces/alice/bob/cam` in
 [Use tokens](tokens.md), names an account and not this node's endpoint id.
-No convention names it and no ownership rule applies, so publish at the path
-itself:
+It lies outside every peer area, so the grant alone decides who publishes
+there. Publish at the path itself:
 
 ```rust,no_run
 # use iroh_live::{Node, Publication, media::LocalBroadcast};
@@ -155,5 +151,5 @@ announced, so a reader never sees it empty.
 
 ## Where to go next
 
-- [Paths and tickets](../concepts/paths.md) explains conventions and ownership.
+- [Paths and tickets](../concepts/paths.md) explains peer areas and spots.
 - [Access control](../concepts/access.md#audience) explains the audiences.

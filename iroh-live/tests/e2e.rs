@@ -12,7 +12,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    LivePaths, Node, NodeConfig, Publication,
+    Node, NodeConfig, PeerArea, Publication,
     calls::{CallService, HangUpReason},
     media::{
         AudioEncoding, AudioMode, AudioSource, LocalBroadcast, NetworkSample, Player, PlayerConfig,
@@ -47,7 +47,7 @@ fn publish(node: &Node, name: &str) -> Publication<LocalBroadcast> {
 
 /// Subscribes `node` to the broadcast `publisher` publishes as `name`.
 async fn subscribe(node: &Node, publisher: &Node, name: &str) -> RemoteBroadcast {
-    let ticket = LivePaths::default()
+    let ticket = PeerArea::default()
         .ticket_for(publisher.id(), name)
         .expect("a valid broadcast name");
     let subscription = node
@@ -94,7 +94,7 @@ async fn a_subscriber_decodes_frames_in_order() {
     }
     .instrument(info_span!("publisher"))
     .await;
-    let ticket = LivePaths::default()
+    let ticket = PeerArea::default()
         .ticket_for(publisher.id(), "test-stream")
         .expect("a valid broadcast name");
 

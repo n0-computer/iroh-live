@@ -1,8 +1,8 @@
 //! One-to-one calls between two nodes.
 //!
 //! Each node publishes one broadcast with its side of every call: its camera
-//! and microphone, for example. [`CallService`] publishes it as [`CALL`] under the
-//! node's path convention, at `live/<its id>/call` by default, and hides it
+//! and microphone, for example. [`CallService`] publishes it as [`CALL`] at the
+//! node's spot in its home peer area, `live/<its id>/call` by default, and hides it
 //! from every peer at first. To *ring* a peer, the node shows its side to
 //! that peer and dials it. The peer sees the side appear and answers by
 //! ringing back and subscribing to the caller's side, and the caller
@@ -11,8 +11,8 @@
 //!
 //! Only a side that arrives over a direct session with the caller rings. A
 //! media relay could announce any path, so a path it announces never rings.
-//! Both nodes have to use the same path convention, since each looks for the
-//! other's side at the path its own convention names.
+//! Both nodes have to use the same home area, since each looks for the
+//! other's side in its own.
 //!
 //! A peer announces into a node only what the node reads from it, or what
 //! the node's policy grants. So while the service runs, it reads the side of
@@ -100,8 +100,8 @@ pub enum Error {
     NotAnswered { peer: EndpointId },
     /// This node does not let the peer publish its side into it.
     ///
-    /// The peer's side, at `path`, is not the peer's own path under this
-    /// node's path convention, so subscribing to it cannot allow the peer to
+    /// The peer's side, at `path`, is not in the peer's spot in one of this
+    /// node's peer areas, so subscribing to it cannot allow the peer to
     /// publish there. A policy that grants the peer `path` fixes this.
     /// `publish_prefixes` lists where the peer may publish now.
     #[error(
@@ -255,7 +255,7 @@ impl<B> Clone for CallService<B> {
 }
 
 impl<B> CallService<B> {
-    /// Publishes this node's side as [`CALL`] under its path convention, and starts the service.
+    /// Publishes this node's side as [`CALL`] at its spot in its home area, and starts the service.
     ///
     /// The side is hidden from every peer until this node rings one. One side
     /// serves every call in turn, so a camera and a preview keep running
@@ -747,7 +747,6 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
     };
     let node = strong.node.clone();
     drop(strong);
-    let paths = node.paths();
     let local_id = node.id();
     // A route that no session reaches stays in the table as unavailable, so
     // a side counts only while a route serves it.
@@ -780,12 +779,11 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
             .route
             .peer_node()
             .and_then(|hop| node.direct_peer(hop));
-        // A peer's side is exactly the path the convention gives the peer for
-        // `CALL`. That path need not end in `call`.
-        let Some(peer) = paths.owner_of(announce.prefix.as_str()) else {
+        // A peer's side is exactly the path of `CALL` in its spot in the home area.
+        let Some(peer) = node.peer_areas().owner_of(announce.prefix.as_str()) else {
             continue;
         };
-        if paths.path_for(peer, CALL).ok().as_ref() != Some(&announce.prefix) {
+        if node.path_for(peer, CALL).ok().as_ref() != Some(&announce.prefix) {
             continue;
         }
         if peer == local_id {

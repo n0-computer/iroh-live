@@ -14,9 +14,9 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_gossip::Gossip;
-use iroh_live_node::{Node, PeerGroup};
+use iroh_live_node::{Node, PeerArea, PeerGroup};
 use iroh_smol_kv::ExpiryConfig;
-use n0_error::stack_error;
+use n0_error::{e, stack_error};
 use n0_future::{join_all, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
 use tokio::sync::{OnceCell, mpsc, oneshot};
@@ -46,6 +46,12 @@ pub enum Error {
     /// The room was left.
     #[error("the room was left")]
     Left,
+    /// The node does not declare the rooms peer area, [`RoomService::peer_area`].
+    #[error(
+        "the node does not declare the rooms peer area rooms/{{group}}/{{peer}}; \
+         declare RoomService::peer_area() in its peer areas"
+    )]
+    NoRoomsPeerArea,
 }
 
 /// Rooms on one endpoint.
@@ -63,7 +69,7 @@ pub enum Error {
 /// # -> Result<(), iroh_live_rooms::Error> {
 /// use iroh_live_rooms::RoomService;
 ///
-/// let rooms = RoomService::new(&node);
+/// let rooms = RoomService::new(&node)?;
 /// // Mount the service with `rooms.mount(router_builder)` to accept members.
 /// let room = rooms.join(&ticket, Some("ada".into())).await?;
 /// # drop(room);
@@ -126,13 +132,42 @@ impl JoinedRoom {
 }
 
 impl RoomService {
+    /// Returns the peer area of rooms, `rooms/{group}/{peer}`, which a node must declare to run rooms.
+    ///
+    /// Each room is a group in it, so a member publishes only at its spot
+    /// `rooms/<room id>/<member id>`. `iroh_live::RoomsNode` declares it, and
+    /// another node declares it with [`NodeConfig::with_peer_areas`].
+    ///
+    /// [`NodeConfig::with_peer_areas`]: iroh_live_node::NodeConfig::with_peer_areas
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use iroh_live_node::{NodeConfig, PeerAreas};
+    /// use iroh_live_rooms::RoomService;
+    ///
+    /// let areas = PeerAreas::default().with_area(RoomService::peer_area())?;
+    /// let config = NodeConfig::default().with_peer_areas(areas)?;
+    /// # drop(config);
+    /// # Ok::<_, iroh_live_node::Error>(())
+    /// ```
+    #[must_use]
+    pub fn peer_area() -> PeerArea {
+        PeerArea::per_group(crate::ticket::rooms_prefix())
+    }
+
     /// Creates the room service on `node`'s endpoint, with its own gossip.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::NoRoomsPeerArea`] when `node` does not declare
+    /// [`peer_area`](Self::peer_area).
     ///
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    #[must_use]
-    pub fn new(node: &Node) -> Self {
+    pub fn new(node: &Node) -> Result<Self, Error> {
+        Self::check_peer_area(node)?;
         let gossip = Gossip::builder().spawn(node.endpoint().clone());
         Self::with_gossip(node, gossip)
     }
@@ -141,9 +176,14 @@ impl RoomService {
     ///
     /// The service takes over the gossip: [`shutdown`](Self::shutdown) shuts
     /// it down.
-    #[must_use]
-    pub fn with_gossip(node: &Node, gossip: Gossip) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::NoRoomsPeerArea`] when `node` does not declare
+    /// [`peer_area`](Self::peer_area).
+    pub fn with_gossip(node: &Node, gossip: Gossip) -> Result<Self, Error> {
+        Self::check_peer_area(node)?;
+        Ok(Self {
             node: node.clone(),
             gossip,
             shut_down: Arc::default(),
@@ -153,6 +193,15 @@ impl RoomService {
             joining: Arc::default(),
             joined: Arc::default(),
             peer_groups: Arc::default(),
+        })
+    }
+
+    /// Fails unless `node` declares the rooms peer area.
+    fn check_peer_area(node: &Node) -> Result<(), Error> {
+        if node.peer_areas().declares(&Self::peer_area()) {
+            Ok(())
+        } else {
+            Err(e!(Error::NoRoomsPeerArea))
         }
     }
 
@@ -368,9 +417,32 @@ impl ProtocolHandler for Handler {
 #[cfg(test)]
 mod tests {
     use iroh::{Endpoint, protocol::Router};
-    use iroh_live_node::NodeConfig;
+    use iroh_live_node::{NodeConfig, PeerAreas};
 
     use super::*;
+
+    /// Returns a node on `endpoint` that declares the rooms peer area.
+    fn rooms_node(endpoint: Endpoint) -> Node {
+        let areas = PeerAreas::default()
+            .with_area(RoomService::peer_area())
+            .expect("apart from live");
+        let config = NodeConfig::default()
+            .with_peer_areas(areas)
+            .expect("declares live");
+        Node::new(endpoint, config)
+    }
+
+    /// The service refuses a node without the rooms peer area at once, before any join.
+    #[tokio::test]
+    async fn a_node_without_the_rooms_area_has_no_room_service() {
+        let endpoint = Endpoint::bind(iroh_live_node::MinimalPreset)
+            .await
+            .expect("binds");
+        let node = Node::new(endpoint.clone(), NodeConfig::default());
+        let err = RoomService::new(&node).expect_err("no rooms area");
+        assert!(matches!(err, Error::NoRoomsPeerArea { .. }), "{err}");
+        RoomService::new(&rooms_node(endpoint)).expect("the rooms area");
+    }
 
     /// Mounting the service marks it mounted, which stops the unmounted warning.
     #[tokio::test]
@@ -378,8 +450,8 @@ mod tests {
         let endpoint = Endpoint::bind(iroh_live_node::MinimalPreset)
             .await
             .expect("binds");
-        let node = Node::new(endpoint.clone(), NodeConfig::default());
-        let rooms = RoomService::new(&node);
+        let node = rooms_node(endpoint.clone());
+        let rooms = RoomService::new(&node).expect("the rooms area");
         assert!(!rooms.mounted.load(Ordering::Relaxed));
 
         let router = rooms.mount(Router::builder(endpoint)).spawn();
@@ -397,8 +469,8 @@ mod tests {
         let endpoint = Endpoint::bind(iroh_live_node::MinimalPreset)
             .await
             .expect("binds");
-        let node = Node::new(endpoint, NodeConfig::default());
-        let rooms = RoomService::new(&node);
+        let node = rooms_node(endpoint);
+        let rooms = RoomService::new(&node).expect("the rooms area");
         let room = rooms
             .join(&RoomTicket::generate(), None)
             .await

@@ -75,10 +75,10 @@ impl Session {
 
     /// Returns what the peer may do on this session.
     ///
-    /// That is the grant the policy decided for this session, cut to the
-    /// node's ownership rule, plus the paths of live subscriptions to paths
-    /// the peer owns, which [`Node::subscribe`](crate::Node::subscribe)
-    /// describes. It is [`Grant::nothing`] after a
+    /// That is the grant the policy decided for this session, plus the paths
+    /// of live subscriptions that name the peer as publisher, cut to the
+    /// peer's spots in the node's peer areas, as
+    /// [`Node::subscribe`](crate::Node::subscribe) describes. It is [`Grant::nothing`] after a
     /// rejection, once the grant expired, and once the session has ended.
     #[must_use]
     pub fn grant(&self) -> Grant {

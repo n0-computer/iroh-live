@@ -107,7 +107,7 @@ impl Context {
             root,
             packages: metadata.packages,
             make_tasks,
-            ticket: iroh_live::LivePaths::default()
+            ticket: iroh_live::PeerArea::default()
                 .ticket_for(iroh::SecretKey::generate().public(), "hello")
                 .expect("a valid ticket")
                 .to_string(),

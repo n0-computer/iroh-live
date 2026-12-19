@@ -1,12 +1,9 @@
 //! The relay's token verifier for iroh clients: JWTs and rcan capability chains.
 
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::time::{Duration, SystemTime};
 
 use iroh::EndpointId;
-use iroh_live_node::{PathOwnership, moq_net::Prefixes};
+use iroh_live_node::PeerAreas;
 use moq_ext_access::policy::{
     Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
 };
@@ -22,10 +19,10 @@ use crate::{Config, OwnPathsFor, watched::KeyFile};
 #[derive(Debug, Clone)]
 pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
-    /// Whether a token also grants the client's own paths (`--auth-own-paths everyone`).
+    /// Whether a token also grants the client's spots (`--auth-own-paths everyone`).
     own_paths: bool,
-    /// The rule that names each client's own paths, from `Config::paths`.
-    paths: Arc<dyn PathOwnership<EndpointId>>,
+    /// The relay's peer areas, which place each client's spots.
+    areas: PeerAreas,
     principals: Vec<RcanVerifier>,
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
@@ -33,8 +30,8 @@ pub(crate) struct IrohTokens {
 }
 
 impl IrohTokens {
-    /// Creates a verifier of JWTs with `keys`, and of chains from the config's principals.
-    pub(crate) fn new(keys: Option<KeyFile>, config: &Config) -> Self {
+    /// Creates a verifier of JWTs with `keys`, and of chains from the config's principals, for a relay with `areas`.
+    pub(crate) fn new(keys: Option<KeyFile>, config: &Config, areas: &PeerAreas) -> Self {
         let principals = config
             .auth
             .rcan_principals
@@ -45,7 +42,7 @@ impl IrohTokens {
             keys,
             // `everyone` gets them without a token, so with one too.
             own_paths: config.auth.own_paths == OwnPathsFor::Everyone,
-            paths: config.paths.clone(),
+            areas: areas.clone(),
             principals,
             max_lifetime: config.auth.max_token_lifetime,
             pulls: false,
@@ -65,7 +62,7 @@ impl IrohTokens {
 
     /// Verifies a JWT with the key file, and returns what it names at the root.
     ///
-    /// The session's lease cuts the grant to the client's own paths.
+    /// The session's lease cuts the grant to the client's spots.
     fn verify_jwt(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
         let keys = self
             .keys
@@ -146,12 +143,11 @@ impl TokenVerifier<EndpointId> for IrohTokens {
             self.verify_jwt(token, request)?
         };
         check_token_expiry(grant.expires, self.max_lifetime).map_err(Rejection::new)?;
-        // Own paths are for publishing, which a pull's decision does not grant.
+        // Spots are for publishing, which a pull's decision does not grant.
         if self.own_paths && !self.pulls {
-            grant.publish.extend(
-                self.paths
-                    .owned_paths_in_domain(request.peer(), &Prefixes::all()),
-            );
+            grant
+                .publish
+                .extend(self.areas.ungrouped_spots(request.peer()));
         }
         Ok(grant)
     }
@@ -168,6 +164,12 @@ mod tests {
 
     fn key(seed: u8) -> SecretKey {
         SecretKey::from_bytes(&[seed; 32])
+    }
+
+    fn areas() -> PeerAreas {
+        crate::AuthConfig::default()
+            .peer_areas()
+            .expect("the default peer areas are valid")
     }
 
     fn request(peer: &SecretKey) -> PeerRequest<EndpointId> {
@@ -201,7 +203,7 @@ mod tests {
     }
 
     fn tokens(principals: &[PublicKey], own_paths: bool) -> IrohTokens {
-        IrohTokens::new(None, &config(principals, own_paths))
+        IrohTokens::new(None, &config(principals, own_paths), &areas())
     }
 
     #[test]
@@ -237,7 +239,7 @@ mod tests {
         assert!(rejection.reason().contains("issued"), "{rejection}");
     }
 
-    /// `--auth-own-paths everyone` adds the own paths to a token session too, and to no pull.
+    /// `--auth-own-paths everyone` adds the spots to a token session too, and to no pull.
     #[test]
     fn own_paths_follow_the_flag() {
         let (team, device) = (key(1), key(2));
@@ -262,7 +264,7 @@ mod tests {
         let principals = [team.public()];
         let mut limited = config(&principals, false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
-        let verifier = IrohTokens::new(None, &limited);
+        let verifier = IrohTokens::new(None, &limited, &areas());
         verifier
             .verify(
                 &reader_chain(&team, &device, in_hours(7 * 24)),
@@ -355,7 +357,7 @@ mod tests {
         let renewed = long
             .delegate(alice.as_signing_key(), holder, None, in_hours(1))
             .expect("alice holds the chain");
-        IrohTokens::new(None, &limited)
+        IrohTokens::new(None, &limited, &areas())
             .verify(&renewed.to_token(), &request(&alice))
             .expect_err("the first link is valid for longer than the limit");
     }

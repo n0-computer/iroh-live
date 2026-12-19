@@ -154,9 +154,9 @@ sessions, route table and relay links.
 
 ### Read a broadcast without media
 
-The default `NodeConfig` lets peers read anything and publish only the paths
-the node reads that they own, and nobody owns `demo/hello`, so this reader
-grants the publisher the prefix `demo`. The publishing side is
+The default `NodeConfig` lets peers read anything, and a read that names its
+publisher with `.from` admits that one path from it while it reads, so this
+reader needs no policy for `demo/hello`. The publishing side is
 [`iroh-live/examples/moq_only.rs`](../../iroh-live/examples/moq_only.rs),
 which serves `demo/hello`:
 
@@ -166,7 +166,7 @@ cargo run -p iroh-live --example moq_only     # prints its endpoint id
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::node::{Grant, Node, NodeConfig, MoqPreset, moq_net::Prefix, policy};
+use iroh_live::node::{MoqPreset, Node, NodeConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -175,11 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: reader <endpoint id>")?
         .parse()?;
     let endpoint = iroh::Endpoint::bind(MoqPreset).await?;
-    let demo: Prefix = "demo".parse()?;
-    let node = Node::new(
-        endpoint.clone(),
-        NodeConfig::default().with_policy(policy::Open(Grant::publish_under(demo))),
-    );
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Mount your own protocols on the same router.
     let router = node.mount(iroh::protocol::Router::builder(endpoint)).spawn();
 

@@ -193,10 +193,10 @@ impl std::error::Error for Rejection {}
 /// Implement it with `async fn decide`.
 ///
 /// A decision names absolute paths, as the credential grants them. Never
-/// derive a grant from the requested path: the ownership rule finds a peer's
-/// own paths beneath the decided grant, so a grant of `rooms/abc` for a peer
-/// that dialed `/rooms/abc` lets it publish in that room although its
-/// credential names no room.
+/// derive a grant from the requested path: a node finds a peer's paths
+/// beneath the decided grant, so a grant of `rooms/abc` for a peer that
+/// dialed `/rooms/abc` lets it publish in that room although its credential
+/// names no room.
 pub trait Policy<P: PeerId>: fmt::Debug + Send + Sync + 'static {
     /// Decides whether the peer may hold a session, and with which rights.
     ///

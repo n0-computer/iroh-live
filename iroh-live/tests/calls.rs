@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, Grant, LivePaths, MediaRelayConfig, NodeConfig, PathConvention, Publication, Via,
+    Audience, Grant, MediaRelayConfig, NodeConfig, PeerArea, Publication, Via,
     calls::{Call, CallService, Error, HangUpReason},
     policy::{Open, Policy},
 };
@@ -51,58 +51,7 @@ async fn closing_the_service_ends_a_pending_call() {
     );
 }
 
-/// A convention may place the call side at a path that does not end in `call`.
-#[tokio::test]
-async fn a_call_side_rings_at_any_path_of_the_convention() {
-    use std::future::IntoFuture;
-
-    use iroh_live_node::PathOwnership;
-    #[derive(Debug, Clone)]
-    struct Versioned(LivePaths);
-    impl PathConvention for Versioned {
-        fn path_for(
-            &self,
-            id: EndpointId,
-            name: &str,
-        ) -> Result<moq_net::Path, iroh_live_node::Error> {
-            Ok(format!("{}/v1", self.0.path_for(id, name)?).try_into()?)
-        }
-    }
-    impl PathOwnership<EndpointId> for Versioned {
-        fn owner_of(&self, path: &str) -> Option<EndpointId> {
-            self.0.owner_of(path)
-        }
-        fn domain(&self) -> moq_net::Prefixes {
-            self.0.domain()
-        }
-        fn owned_paths(&self, peer: &EndpointId, within: &moq_net::Prefixes) -> moq_net::Prefixes {
-            self.0.owned_paths(peer, within)
-        }
-    }
-    let config = || {
-        NodeConfig::default()
-            .with_paths(Versioned(LivePaths::default()))
-            .unwrap()
-    };
-    let (a, b) = (
-        Peer::start_with(config()).await,
-        Peer::start_with(config()).await,
-    );
-    let _ringing = ring(&a.calls, b.id());
-    let _read = step(
-        "read the side",
-        b.node
-            .subscribe(a.calls.ticket().path())
-            .via(Via::Direct)
-            .into_future(),
-    )
-    .await
-    .unwrap();
-    let ring = tokio::time::timeout(Duration::from_secs(2), b.calls.next_ring()).await;
-    assert_eq!(ring.unwrap(), Some(a.id()));
-}
-
-/// A [`TestNode`] on the default live paths, with its call service.
+/// A [`TestNode`] in the default home area, with its call service.
 struct Peer {
     test: TestNode,
     calls: CallService<broadcast::Producer>,
@@ -235,14 +184,14 @@ async fn a_default_config_node_calls_out_and_hears_a_ring() {
     c.shutdown().await;
 }
 
-/// Two nodes whose path convention has another root place their call sides there and connect.
+/// Two nodes whose home area is another place their call sides there and connect.
 #[tokio::test]
 #[traced_test]
-async fn a_call_connects_on_another_root() {
+async fn a_call_connects_in_another_home_area() {
     let config = || {
         NodeConfig::default()
-            .with_paths(LivePaths::with_root("fleet".parse().expect("a prefix")))
-            .expect("a valid convention")
+            .with_home_area("fleet".parse().expect("a prefix"))
+            .expect("apart from live")
     };
     let (a, b) = (
         Peer::start_with(config()).await,
@@ -425,7 +374,7 @@ async fn an_unanswered_call_fails_when_the_session_ends_despite_a_media_relay() 
 #[tokio::test]
 #[traced_test]
 async fn calls_interoperate_with_a_raw_path_caller() {
-    let live_paths = LivePaths::default();
+    let live_paths = PeerArea::default();
     let b = Peer::start().await;
     let test = raw().await;
     let raw = &test.node;
@@ -459,7 +408,7 @@ async fn calls_interoperate_with_a_raw_path_caller() {
 #[tokio::test]
 #[traced_test]
 async fn calls_interoperate_with_a_raw_path_callee() {
-    let live_paths = LivePaths::default();
+    let live_paths = PeerArea::default();
     let a = Peer::start().await;
     let test = raw().await;
     let raw = &test.node;
@@ -646,7 +595,7 @@ async fn a_relays_route_to_a_call_path_never_rings() {
     let a = Peer::start().await;
     let relay = raw().await;
     let mallory = iroh::SecretKey::generate().public();
-    let forged = LivePaths::default()
+    let forged = PeerArea::default()
         .path_for(mallory, "call")
         .expect("a path");
     let _forged: Publication = relay

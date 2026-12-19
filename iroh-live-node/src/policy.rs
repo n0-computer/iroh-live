@@ -6,15 +6,16 @@
 //! it when it accepts a session, after the peer's MoQ SETUP, and before it
 //! dials a peer. It decides each session on its own.
 //!
-//! The node then cuts what the grant lets a peer publish down to its
-//! ownership rule, as the [crate docs](crate) explain. A member of a
-//! [peer group](crate::PeerGroup) may always publish its own paths under the
-//! group's root, so reject the member's session to keep it out.
+//! The node refuses a grant that publishes above a peer area, and cuts the
+//! rest down to the peer's spots in its peer areas, as the [crate docs](crate)
+//! explain. A member of a [peer group](crate::PeerGroup) may always publish
+//! at its spot under the group's root, so reject the member's session to
+//! keep it out.
 //!
 //! A subscription of this node widens a grant too: it lets the publisher
-//! publish the path it reads, when the publisher owns that path (see
-//! [`Node::subscribe`](crate::Node::subscribe)). Reject the session to keep a
-//! peer from publishing even what this node reads.
+//! publish the path it reads, in the publisher's spot or outside every peer
+//! area (see [`Node::subscribe`](crate::Node::subscribe)). Reject the session
+//! to keep a peer from publishing even what this node reads.
 //!
 //! To decide in the application, as a person who answers a call does, use a
 //! [`Queue`] and answer each [`Pending`] it yields. Raise

@@ -16,7 +16,7 @@ use iroh::{
 };
 use moq_net::{Path, Prefix, Prefixes, announce};
 
-use crate::{Error, Node, NodeConfig, PathConvention, PathOwnership};
+use crate::{Error, Grant, Node, NodeConfig, PeerArea, policy::Open};
 
 /// The default bound of [`step`] and [`eventually`].
 ///
@@ -149,9 +149,17 @@ impl TestNode {
         Self::spawn_with(config, |_, router| router).await
     }
 
-    /// Spawns a node whose policy lets every peer do everything.
+    /// Spawns a node whose policy lets every peer read everything and publish at its spot in `live`.
     pub async fn open() -> Self {
-        let policy = crate::policy::Open(crate::Grant::everything());
+        let live: Prefix = crate::peer_area::LIVE.parse().expect("a prefix");
+        Self::open_publishing(Prefixes::from(live)).await
+    }
+
+    /// Spawns a node whose policy lets every peer read everything and publish under `publish`.
+    ///
+    /// The node refuses every session if `publish` lies above a peer area.
+    pub async fn open_publishing(publish: Prefixes) -> Self {
+        let policy = Open(Grant::publish_under(publish));
         Self::spawn(NodeConfig::default().with_policy(policy)).await
     }
 
@@ -186,31 +194,22 @@ impl TestNode {
     }
 }
 
-/// Puts a peer's broadcasts at `stage/<peer>/<name>`: a convention other than the live paths.
-#[derive(Debug, Clone)]
-pub struct StagePaths;
-
-impl PathConvention for StagePaths {
-    fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
-        Ok(format!("stage/{publisher}/{name}").try_into()?)
-    }
-}
-
-impl PathOwnership<EndpointId> for StagePaths {
-    fn domain(&self) -> Prefixes {
-        Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
-    }
-
-    fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
-        Prefixes::from(format!("stage/{peer}").parse::<Prefix>().expect("a prefix"))
-            .intersect(within)
-    }
-
-    fn owner_of(&self, path: &str) -> Option<EndpointId> {
-        let (peer, name) = path.strip_prefix("stage/")?.split_once('/')?;
-        let id: EndpointId = peer.parse().ok()?;
-        (id.to_string() == peer && !name.is_empty()).then_some(id)
-    }
+/// Returns `config` with `groups/{group}/{peer}` declared beside its peer areas, so peer groups may live at `groups/<name>`.
+///
+/// # Panics
+///
+/// Panics if `config` declares a peer area that overlaps `groups`.
+#[must_use]
+pub fn with_groups(config: NodeConfig) -> NodeConfig {
+    let groups = PeerArea::per_group("groups".parse().expect("a prefix"));
+    let areas = config
+        .peer_areas
+        .clone()
+        .with_area(groups)
+        .expect("groups lies apart from the other peer areas");
+    config
+        .with_peer_areas(areas)
+        .expect("the home area stays declared")
 }
 
 /// A claim that [`claim`] took, which lets its peer publish its path until it drops.
@@ -221,7 +220,7 @@ pub struct HeldClaim(
 
 /// Lets `peer` publish `path` into `node`, as a read of the path does.
 ///
-/// For `node` itself it holds nothing.
+/// For `node` itself, and for a path `peer` may not claim, it holds nothing.
 ///
 /// # Errors
 ///

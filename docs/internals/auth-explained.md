@@ -201,8 +201,8 @@ handshake. So the very first announcements to the peer already keep to the
 grant.
 
 The node does not pass the policy's grant through as it is. It first adds
-what the node itself grants and clamps the result, which gives the *session
-grant* (below). From that it computes the *link grant*, `State::link_grant`,
+what the node itself grants and cuts the result to the peer's spots, which
+gives the *session grant* (below). From that it computes the *link grant*, `State::link_grant`,
 which is what moq enforces:
 
 - **subscribe:** the paths of this node's own publications that the session
@@ -231,9 +231,10 @@ granted them one by one.
 These inputs make up what a session may do at any moment:
 
 ```text
-session grant = clamp(policy's grant
-                      + the peer's claimed paths
-                      + its peer groups: publish <root>/<peer>, subscribe <root>)
+session grant = cut(policy's grant
+                    + the peer's claimed paths
+                    + its peer groups: publish <root>/<peer>, subscribe <root>)
+                minus every live peer group's root the peer is not a member of
 link grant    = publish:   session grant's publish
                 subscribe: { path of each own publication
                              | session grant's subscribe covers path
@@ -242,8 +243,8 @@ link grant    = publish:   session grant's publish
 
 Claims add only to the publish half, and only to a decision the policy
 stands behind now: a lapsed, rejected or missing decision grants nothing,
-claims included. The clamp is described under
-[ownership](#ownership-and-impersonation). The node serves only its own
+claims included. The cut is described under
+[peer areas](#peer-areas-and-impersonation). The node serves only its own
 publications, so the subscribe half never lists a route it learned from
 another link.
 
@@ -290,61 +291,54 @@ counter. Any session, of any peer, whose first decision was still running
 when the counter moved registers with nothing and is decided again. That
 way no session keeps rights from before the call.
 
-## Ownership and impersonation
+## Peer areas and impersonation
 
 The publish half of a grant matters more than it looks. moq moves a reader
 between routes that claim the same broadcast instance. A peer that may
 announce another publisher's path could therefore take over that publisher's
-readers. iroh-live prevents that with *path ownership* rules, in which a path
-names its publisher.
+readers. iroh-live prevents that with *peer areas*, in which a path names its
+publisher.
 
-```rust,ignore
-pub trait PathOwnership<P: PeerId> {
-    /// The prefixes this rule governs.
-    fn domain(&self) -> Prefixes;
-    /// The prefixes `peer` owns inside `within`, all inside the domain.
-    fn owned_paths(&self, peer: &P, within: &Prefixes) -> Prefixes;
-    /// The peer that owns `path`, or `None` for a path no peer owns.
-    fn owner_of(&self, path: &str) -> Option<P>;
-}
-```
+A peer area is declared as a pattern. `live/{peer}` makes `live/<id>` and
+everything beneath it the *spot* of the peer `<id>`. `rooms/{group}/{peer}`
+gives each group its own peer area: every `rooms/<room id>` is one, with the
+spots `rooms/<room id>/<id>`. A reserved prefix is a declared prefix in
+which no peer has a spot. `PeerAreas` holds a node's declarations, which
+never overlap, and the media relay holds the same type. A node declares
+`live/{peer}`, and a node that runs rooms adds `rooms/{group}/{peer}`.
 
-`LivePaths` puts a peer's broadcasts at `live/<peer id>/<name>`. Its
-`owned_paths` is the prefix `live/<peer id>`, and its `owner_of` parses the id back
-out of a path. A pair of rules is their union. Inside a rule's domain,
-`live` for `LivePaths`, a path belongs to the peer the rule names or to no
-one. `Reserved(prefix)` is a rule whose domain nobody owns. Rooms need no
-rule on a node: each room runs on a peer group, which grants each member
-`rooms/<room id>/<member id>` on its own. A media relay that serves rooms
-uses `PeerGroupRoots(rooms)`, where each `rooms/<room id>` is a root and a
-member owns `rooms/<room id>/<its id>`. A grant cannot name a path segment
-by wildcard, so that rule cannot list a peer's paths: its `owned_paths` is
-empty, and `owned_paths` gives `rooms/<room id>/<peer>` beneath a grant
-prefix that names the room, and nothing beneath `rooms` or `""`.
+The node cuts every session grant to the peer areas: the policy's grant,
+claims and peer group membership together. Each publish prefix `p` of a
+grant held by the peer `h` is read against the declarations:
 
-The node's convention, `NodeConfig::with_paths`, is its ownership rule, and the
-node cuts every session grant to it: the policy's grant, claims and peer
-group membership together. This *clamp* is `moq_ext_access::clamp_publish`,
-the same function the media relay runs. The rule's domain and every peer group
-root form the node's domain. Inside it a peer publishes only at its own paths,
-whatever the policy grants. A publish prefix above the domain, such as the
-empty prefix of `Grant::everything()`, keeps only the own paths, since a
-prefix set cannot leave a subtree out. Prefixes beside the domain, such as
-`studio`, stay as granted. The own paths are `owned_paths`, plus
-`owned_paths` beneath the grant's own prefixes, so a grant that names a
-room keeps the holder's paths in it. `Reserved(prefix)` areas are domain with
-no owner, so no peer publishes there.
+- `p` above a peer area or a reserved prefix, such as `""` above `live`, or
+  `rooms` above every room: the decision is refused, and the session with
+  it. The node checks this when it decides, so the cut itself never meets
+  such a prefix.
+- `p` at an area's root, such as `live` or `rooms/abc`: "publish here as
+  yourself", which keeps `h`'s spot, `live/<h>` or `rooms/abc/<h>`. A client
+  without an endpoint id has no spot and keeps nothing there.
+- `p` inside `h`'s spot stays as it is, and `p` in another peer's spot, in a
+  reserved prefix or in no spot keeps nothing.
+- `p` outside every peer area, such as `studio`, stays as granted.
+
+Where a peer group lives, membership decides instead of the grant: the node
+adds each member's spot in it, and drops every prefix under the group's
+root from a peer outside the group, whatever the policy or a claim grants.
 
 So Bob can announce `live/<bob>/cam`, but an announcement of
 `live/<carol>/cam` from Bob never enters Alice's route table, whatever
-Alice's policy grants. A policy that grants the domain, `live`, lets each
-admitted peer publish at all its own paths.
+Alice's policy grants. A policy that grants the area's root, `live`, lets
+each admitted peer publish at its spot.
 
-Reads keep impersonation out too. A `Via::Direct` read sends every
-request over a session with the publisher, never through the route table,
-and checks that the peer's grant lets it publish the path. Every read under a
-peer group's root, `Room::subscribe` included, does the same over the
-member's session or that of a media relay attached as trusted. An identity is claimed text
+Reads keep impersonation out too. A read with a publisher, the owner of the
+spot or the peer that `.from` or a ticket names, takes only the publisher's
+own sessions and the media relays the node trusts for the path. A
+`Via::Direct` read sends every request over a session with the publisher,
+never through the route table, and checks that the peer's grant lets it
+publish the path. Every read under a peer group's root, `Room::subscribe`
+included, does the same over a member's session or that of a media relay
+trusted for the root, and only for a member's path. An identity is claimed text
 that anyone granted a path can copy, so the table alone cannot tell the
 peer's broadcast from a copy.
 
@@ -359,9 +353,10 @@ as long as the subscription holds it. When the last claim on a path drops,
 the grant narrows again, and moq ends what local readers read there.
 
 A claim must not let one peer stand in for another, so the node takes one
-only when the publisher owns the path: the `owner_of` of the node's
-ownership rule must name it. The clamp applies to claims too, so a
-`Reserved` area stays closed to them. A node accepts at most 64 claimed
+only in the publisher's own spot, in any peer area, or outside every peer
+area, and never above one. `State::claim_path` checks this itself. The cut
+applies to claims too, so a reserved prefix stays closed to them, and a
+live peer group's root to peers outside the group. A node accepts at most 64 claimed
 paths, and 16 KiB of them, per peer, and refuses a read past that with
 `NotGranted`. A claim holds from before the read dials until the
 subscription ends, so it also lets the publisher in while a read waits for
@@ -554,7 +549,7 @@ A policy could also express a membership list: give each member a subscribe
 prefix for the path, and call `Node::reauthorize` when the list changes. The
 audience stays for three reasons. It is local: `CallService` and `Room` set it up
 themselves, and need nothing from the application beyond a policy that admits
-the peers to their own paths. It keeps a publication off relay links, which bypass the policy
+the peers to their spots. It keeps a publication off relay links, which bypass the policy
 with a grant of everything. And an audience change takes effect at once,
 under the state lock, where a re-decision runs the whole policy again for
 every session with the peer. The cost is a second place where access is
@@ -567,9 +562,16 @@ A media relay appears in two roles.
 **A node attached to a media relay.** `Node::attach_relay` opens a relay link
 of `LinkKind::Relay`. Its grant is `Grant::everything()`, not a policy
 decision. The media relay sees every `Granted` publication and no `Peers`
-one, and peer group publications only when it is attached as trusted. The node accepts the media relay's announcements for any path, since a
-media relay is trusted with the paths it forwards. Attach only media relays
-that keep each publisher to its own paths. The node presents tokens to the
+one, and peer group publications only when it is attached as trusted for
+their root. The node accepts the media relay's announcements outside the
+ungrouped peer areas and reserved prefixes it does not trust the relay for:
+the relay is trusted for `live` by default and for the prefixes
+`MediaRelayConfig::with_trusted_prefix` names, and its announcements in an
+untrusted area never enter the route table. A read with a publisher takes a
+media relay only where the node trusts it for the path, inside a peer area
+only for a path in a spot (a spot's own path, such as `live/<id>`, included),
+and in a live peer group only for a member's path. Attach as trusted only media relays that
+keep each publisher to its own spot. The node presents tokens to the
 media relay, added with `MediaRelayConfig::with_token`, on every dial. `MediaRelayLink::tokens()`
 returns moq-net's `auth::Tokens`, whose `set` replaces them on the live link
 before the old ones expire.
@@ -583,12 +585,14 @@ key file and the token verifier.
 
 - *iroh clients* come in through the media relay's iroh session handler,
   which knows their endpoint id. On an open media relay it decides each
-  session in open mode: read the whole media relay, and publish at the
-  paths `Config::paths` gives the client, `live/<id>/` by default. The
-  own-path setting of a private media relay adds those paths to the publish half,
-  and every grant is clamped to them inside the rule's domain, as on a
-  node. Under `rooms/` a client publishes only in a room its token names,
-  see [Rooms](../reference/relay.md#rooms).
+  session in open mode: read the whole media relay, and publish at its
+  spots in the relay's ungrouped peer areas, `live/<id>/` by default. The
+  own-paths setting of a private media relay adds those spots to the
+  publish half. The relay declares `live/{peer}`, `rooms/{group}/{peer}` and
+  each `--peer-area`, refuses a grant that publishes above one, and cuts
+  every other grant to the client's spots, as a node does. Under `rooms/` a
+  client publishes only in a room its token names, see
+  [Rooms](../reference/relay.md#rooms).
   On a private one the policy is a
   `Verify` over the media relay's token verifier, with the public prefixes
   as its fallback, or a refusal without them. An embedder's policy from
@@ -603,6 +607,8 @@ key file and the token verifier.
   reduced to the dialed path. That keeps it out of `live/` and `rooms/`,
   whose paths name an iroh publisher. On a private media relay its JWT is
   verified with `--auth-key`, and without one it gets the public prefixes.
+  An unidentified client has no spot, so it publishes in no peer area, and
+  a token that publishes above one is refused.
 - An unidentified client cannot present an rcan chain. A chain's last link must name the
   key that presents it, and only iroh's handshake proves which key a client
   holds. A browser reaches the media relay over WebTransport, with no client
@@ -620,9 +626,10 @@ pulls by itself. `--auth-open-pulls` lets any session pull that the media relay
 admits to read the ticket's path, a JWT holder included. Without it, a
 media relay with no `--rcan-principal` pulls nothing. The pull node runs with
 `Open(Grant::nothing())`, so no publisher may announce anything by default.
-Each pull's read claims the ticket's path, as any node's read of a path its
-publisher owns does, and the pull node's ownership rule, `Config::paths` (by default `default_paths()`), checks that the ticket's peer owns it. A ticket
-for a path the peer does not own fails with `NotOwner`.
+Each pull's read claims the ticket's path, as any node's read with a
+publisher does. The pull node holds the relay's peer areas, and pulls only a
+ticket whose path lies in its peer's spot in an ungrouped peer area. A
+ticket for another path fails with `NotOwner`.
 
 ## What isn't there yet
 

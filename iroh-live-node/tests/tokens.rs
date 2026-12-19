@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use common::{Peer, eventually, publish, read_counter, step};
+use common::{Peer, announced, eventually, publish, read_counter, stays_pending, step};
 use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
@@ -85,6 +85,11 @@ async fn admitted(node: &Peer, peer: &Peer) -> Grant {
     node.node.decided_grant(peer.id()).expect("a policy grant")
 }
 
+/// A delegated device announces into the space unasked, and nothing outside it.
+///
+/// A read that names the device would claim its path outside peer areas,
+/// so these reads name no publisher and find only what the capability lets
+/// the device announce.
 #[tokio::test]
 #[traced_test]
 async fn a_delegated_device_publishes_into_the_space() {
@@ -92,6 +97,8 @@ async fn a_delegated_device_publishes_into_the_space() {
     let bob = Peer::spawn().await;
     let cam = publish(&bob.node, "spaces/alice/bob/cam", Audience::Granted).expect("publish");
     let elsewhere = publish(&bob.node, "spaces/carol/cam", Audience::Granted).expect("publish");
+    let mut to_cam = alice.node.route_table().announced();
+    let mut to_elsewhere = alice.node.route_table().announced();
 
     connect_with_token(&bob, &alice, chain_to(&bob, Duration::from_secs(3600)))
         .await
@@ -100,20 +107,24 @@ async fn a_delegated_device_publishes_into_the_space() {
     assert!(grant.allows_publish("spaces/alice/bob/cam"));
     assert!(!grant.allows_publish("spaces/carol/cam"));
 
-    let subscription = step(
-        "alice reads bob's cam",
-        alice.node.subscribe(cam.path()).from(bob.id()),
-    )
-    .await
-    .expect("within the capability");
+    announced(&mut to_cam, cam.path().as_str()).await;
+    let subscription = step("alice reads bob's cam", alice.node.subscribe(cam.path()))
+        .await
+        .expect("within the capability");
     read_counter(&subscription.broadcast()).await;
+    stays_pending(
+        "a path outside the capability reached alice",
+        Duration::from_millis(500),
+        announced(&mut to_elsewhere, elsewhere.path().as_str()),
+    )
+    .await;
     let err = step(
         "outside the capability",
-        alice.node.subscribe(elsewhere.path()).from(bob.id()),
+        alice.node.subscribe(elsewhere.path()),
     )
     .await
     .expect_err("resolved a path outside the capability");
-    assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
+    assert!(matches!(err, Error::NoRoute { .. }), "{err:#}");
 
     alice.shutdown().await;
     bob.shutdown().await;

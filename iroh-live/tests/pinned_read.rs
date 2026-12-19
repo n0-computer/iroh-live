@@ -2,17 +2,21 @@
 
 #![cfg(feature = "player")]
 
-use iroh_live::{Publication, media::SubscriptionExt};
-use iroh_live_node::test_util::{TestNode, step};
+use iroh_live::{Grant, NodeConfig, Publication, media::SubscriptionExt, policy::Open};
+use iroh_live_node::test_util::{TestNode, step, with_groups};
 use n0_tracing_test::traced_test;
 
 /// A member's media closes when it withdraws its broadcast, since only its sessions serve the read.
 #[tokio::test]
 #[traced_test]
 async fn a_members_media_closes_with_the_read() {
-    let (alice, bob) = (TestNode::open().await, TestNode::open().await);
+    let spawn = || {
+        let policy = Open(Grant::subscribe_only());
+        TestNode::spawn(with_groups(NodeConfig::default().with_policy(policy)))
+    };
+    let (alice, bob) = (spawn().await, spawn().await);
     let groups = [&alice, &bob].map(|node| {
-        let group = node.node.peer_group("party").expect("a peer group");
+        let group = node.node.peer_group("groups/party").expect("a peer group");
         group.set_members([alice.id(), bob.id()]);
         group
     });

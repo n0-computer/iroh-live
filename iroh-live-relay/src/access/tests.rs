@@ -390,11 +390,7 @@ fn a_public_area_is_named_and_a_wide_one_warns() {
         everything.warnings
     );
     let owned = area("live/someone").expect("an iroh path");
-    assert!(
-        warned(&owned, "under live/ or rooms/"),
-        "{:?}",
-        owned.warnings
-    );
+    assert!(warned(&owned, "live/{peer}"), "{:?}", owned.warnings);
     for list in ["demo,", ",demo", "demo,,talks"] {
         let Err(Error::AccessConfig { message, .. }) = area(list) else {
             panic!("{list:?} accepted");
@@ -492,68 +488,94 @@ fn the_relays_own_id_is_no_principal() {
     Access::load(&config, iroh::SecretKey::generate().public()).expect("another relay");
 }
 
+/// A public publish prefix may not reach a peer area the relay adds with `--peer-area`.
 #[test]
-fn a_public_publish_prefix_may_not_reach_the_rules_domain() {
-    let mut config = parse(&[
-        "--auth-public-publish",
-        "studio",
-        "--auth-public-subscribe",
-        "demo",
-    ]);
-    config.paths = Arc::new(iroh_live_node::LivePaths::with_root(
-        "studio".parse().expect("a prefix"),
-    ));
-    let message = match Access::load(&config, iroh::SecretKey::generate().public()) {
-        Err(Error::AccessConfig { message, .. }) => message,
-        Err(other) => panic!("not an access error: {other:#}"),
-        Ok(_) => panic!("accepted a public prefix in the rule's domain"),
-    };
-    assert!(message.contains("studio/"), "{message}");
-    assert!(!message.contains("live/"), "{message}");
-}
-
-/// Gives each peer `stray/<peer>`, outside its `live` domain.
-#[derive(Debug)]
-struct StrayPaths;
-
-impl PathOwnership<EndpointId> for StrayPaths {
-    fn domain(&self) -> moq_net::Prefixes {
-        moq_net::Prefixes::from("live".parse::<Prefix>().expect("a prefix"))
-    }
-
-    fn owned_paths(&self, peer: &EndpointId, within: &moq_net::Prefixes) -> moq_net::Prefixes {
-        moq_net::Prefixes::from(format!("stray/{peer}").parse::<Prefix>().expect("a prefix"))
-            .intersect(within)
-    }
-
-    fn owner_of(&self, _path: &str) -> Option<EndpointId> {
-        None
+fn a_public_publish_prefix_may_not_reach_a_declared_peer_area() {
+    for prefix in ["studio", "studio/someone"] {
+        let config = parse(&[
+            "--peer-area",
+            "studio/{peer}",
+            "--auth-public-publish",
+            prefix,
+            "--auth-public-subscribe",
+            "demo",
+        ]);
+        let message = match Access::load(&config, iroh::SecretKey::generate().public()) {
+            Err(Error::AccessConfig { message, .. }) => message,
+            Err(other) => panic!("not an access error: {other:#}"),
+            Ok(_) => panic!("accepted a public prefix {prefix} in a peer area"),
+        };
+        assert!(message.contains("--auth-public-publish"), "{message}");
     }
 }
 
+/// An open relay refuses a peer area at or beneath `anon`, where unidentified clients publish.
 #[test]
-fn the_rules_domain_must_cover_its_own_paths() {
-    let mut config = parse(&["--auth-open"]);
-    config.paths = Arc::new(StrayPaths);
-    let Err(Error::AccessConfig { message, .. }) = config.validate() else {
-        panic!("accepted own paths outside the rule's domain");
-    };
-    assert!(message.contains("outside its domain"), "{message}");
-    parse(&["--auth-open"])
+fn an_open_relay_refuses_a_peer_area_under_anon() {
+    for area in ["anon/{peer}", "anon/{group}/{peer}", "anon/x/{peer}"] {
+        let message = refused(&["--auth-open", "--peer-area", area]);
+        assert!(message.contains("anon"), "{area}: {message}");
+    }
+    load(&[
+        "--rcan-principal",
+        &principal(),
+        "--peer-area",
+        "anon/{peer}",
+    ])
+    .expect("a private relay publishes nothing under anon without a token");
+}
+
+/// The relay refuses a peer area that overlaps another, where they would disagree on an owner.
+#[test]
+fn a_peer_area_may_not_overlap_another() {
+    for area in ["live/eu/{peer}", "rooms/abc/{peer}", "rooms/{peer}"] {
+        let Err(Error::AccessConfig { message, .. }) =
+            parse(&["--auth-open", "--peer-area", area]).validate()
+        else {
+            panic!("accepted {area}, which overlaps a default area");
+        };
+        assert!(message.contains("--peer-area"), "{message}");
+    }
+    parse(&["--auth-open", "--peer-area", "fleet/{peer}"])
         .validate()
-        .expect("the default rule");
+        .expect("a separate area");
 }
 
-/// The relay refuses a pair of rules whose domains overlap, where they may disagree on an owner.
+/// The open mode and `--auth-own-paths` give a client its spot in each ungrouped area, and none in a group's area.
 #[test]
-fn a_rule_may_not_pair_overlapping_domains() {
-    let mut config = parse(&["--auth-open"]);
-    let eu = iroh_live_node::LivePaths::with_root("live/eu".parse().expect("a prefix"));
-    config.paths = Arc::new((iroh_live_node::LivePaths::default(), eu));
-    let Err(Error::AccessConfig { message, .. }) = config.validate() else {
-        panic!("accepted a pair of overlapping rules");
-    };
-    assert!(message.contains("overlap"), "{message}");
+fn the_open_and_own_paths_grants_keep_spots_in_ungrouped_areas_only() {
+    let key = principal();
+    let peer = iroh::SecretKey::generate().public();
+    let other = iroh::SecretKey::generate().public();
+    for args in [
+        &["--auth-open", "--peer-area", "fleet/{peer}"][..],
+        &[
+            "--rcan-principal",
+            &key,
+            "--auth-own-paths",
+            "everyone",
+            "--peer-area",
+            "fleet/{peer}",
+        ][..],
+    ] {
+        let access = load(args).expect("valid");
+        let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
+        let grant = n0_future::future::block_on(DynPolicy::decide(
+            &*access.default_iroh_policy(),
+            &request,
+        ))
+        .expect("admitted");
+        for own in [format!("live/{peer}/cam"), format!("fleet/{peer}/cam")] {
+            assert!(grant.allows_publish(&own), "{args:?}: {own}");
+        }
+        for foreign in [
+            format!("fleet/{other}/cam"),
+            format!("rooms/abc/{peer}/cam"),
+            "fleet/cam".to_owned(),
+        ] {
+            assert!(!grant.allows_publish(&foreign), "{args:?}: {foreign}");
+        }
+    }
 }
 
 /// A live session whose token expired keeps the public area at most, and a new one with that token is refused.
@@ -594,9 +616,9 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
 
 /// An iroh client's JWT reaches a room only where the token names it, whatever path the client dials.
 ///
-/// A token for every path or for `rooms`, dialed at `/rooms/abc`, names no
-/// room, so its lease keeps nothing under `rooms/`. This holds for the
-/// default policy and for a custom one built on `JwtVerifier`.
+/// A token that publishes everything or all of `rooms` publishes above the
+/// rooms peer area, so its session is refused wherever it dials. This holds
+/// for the default policy and for a custom one built on `JwtVerifier`.
 #[test]
 fn a_jwt_dialed_at_a_room_reaches_it_only_where_the_token_names_it() {
     let keys = KeysFile::new();
@@ -614,12 +636,7 @@ fn a_jwt_dialed_at_a_room_reaches_it_only_where_the_token_names_it() {
             let session = SessionRequest::new(dialed).with_token(token);
             let request = PeerRequest::new(peer, session, Event::Connect);
             let decided = n0_future::future::block_on(DynPolicy::decide(&*policy, &request))?;
-            Ok::<_, moq_ext_access::policy::Rejection>(leased_grant(
-                access.paths(),
-                &decided,
-                peer,
-                None,
-            ))
+            leased_grant(&access, &decided, peer, None)
         };
         for (root, publish, dialed) in [
             ("", "rooms/abc", "/"),
@@ -643,14 +660,19 @@ fn a_jwt_dialed_at_a_room_reaches_it_only_where_the_token_names_it() {
             ("", "rooms", "/rooms/abc"),
             ("", "", "/rooms"),
             ("rooms", "", "/rooms/abc"),
-            ("", "rooms/xyz", "/rooms"),
         ] {
             let case = format!("{name}: root {root:?}, publish {publish:?}, dialed {dialed}");
-            let grant = leased(&keys.token(root, publish), dialed).expect(&case);
+            let rejection = leased(&keys.token(root, publish), dialed).expect_err(&case);
             assert!(
-                !grant.publish.path.overlaps("rooms/abc"),
-                "{case}: {grant:?}"
+                rejection.reason().contains("peer area"),
+                "{case}: {rejection}"
             );
         }
+        let case = format!("{name}: another room");
+        let grant = leased(&keys.token("", "rooms/xyz"), "/rooms").expect(&case);
+        assert!(
+            !grant.publish.path.overlaps("rooms/abc"),
+            "{case}: {grant:?}"
+        );
     }
 }

@@ -1,8 +1,9 @@
 //! Path claims, which let a peer publish the one path this node reads from it.
 //!
-//! A peer announces into a node only what its grant allows. A read of a path
-//! its publisher owns claims that path for the publisher for as long as it
-//! reads, so two nodes read each other whatever their policies grant.
+//! A peer announces into a node only what its grant allows. A read that names
+//! its publisher claims the path for the publisher for as long as it reads,
+//! so two nodes read each other whatever their policies grant. A claim holds
+//! only in the publisher's own spot and outside every peer area.
 
 use std::sync::{Arc, PoisonError, Weak};
 
@@ -40,14 +41,13 @@ impl Drop for PathClaim {
 }
 
 impl Node {
-    /// Lets `peer` publish at `path`, which it owns, for as long as the returned claim lives.
+    /// Lets `peer` publish at `path` for as long as the returned claim lives.
     ///
-    /// Returns `None` for this node itself, which needs no claim. The claim covers every
-    /// path beneath `path` too, and widens every session with the peer,
-    /// including sessions that start later.
-    ///
-    /// The caller checks with [`owns_path`](moq_ext_access::owns_path) that
-    /// `peer` owns `path`.
+    /// The claim covers every path beneath `path` too, and widens every
+    /// session with the peer, including sessions that start later. Returns
+    /// `None` for this node itself, which needs no claim, and for a path the
+    /// peer may not claim: above a peer area, at an area's root, in a
+    /// reserved prefix or in another peer's spot.
     pub(crate) fn claim_path(
         &self,
         peer: EndpointId,
@@ -63,6 +63,10 @@ impl Node {
         match state.claim_path(peer, path) {
             Ok(()) => {}
             Err(ClaimRefused::Closed) => return Err(e!(Error::ShutDown)),
+            Err(ClaimRefused::NotClaimable) => {
+                debug!(peer = %peer.fmt_short(), %path, "the peer may not claim the path");
+                return Ok(None);
+            }
             Err(ClaimRefused::TooMany) => {
                 warn!(peer = %peer.fmt_short(), %path, "the peer holds too many claimed paths");
                 let publish_prefixes = state

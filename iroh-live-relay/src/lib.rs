@@ -11,16 +11,17 @@
 //! bearer tokens (JWTs); identified clients present bearer tokens or
 //! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
 //! verified, every session reads everything, identified clients publish only
-//! at their own paths and unidentified ones only under `anon/`.
+//! at their spots in `live` and unidentified ones only under `anon/`.
 //!
-//! An identified client's *own paths* are those that [`Config::paths`], a
-//! [`PathOwnership`] rule, gives its endpoint id: `live/<id>/...`, and
-//! `rooms/<room id>/<id>/...` in each room its token names. Whatever a token
-//! grants, the default access policies let an identified client publish under
-//! `live/` and `rooms/` only at its own paths, and an unidentified client not
-//! at all.
-//! So an iroh-live node can trust the relay with a room, see
-//! [`MediaRelayConfig::with_trusted_root`](iroh_live_node::MediaRelayConfig::with_trusted_root).
+//! The relay declares [peer areas](iroh_live_node::PeerAreas): `live/{peer}`,
+//! `rooms/{group}/{peer}` and those `--peer-area` adds. Inside a peer area an
+//! identified client publishes only at its *spot*, the prefix that names its
+//! endpoint id, such as `live/<id>/...` or `rooms/<room id>/<id>/...`, and only
+//! where its grant reaches. An unidentified client has no spot, so it
+//! publishes in no peer area. A grant that publishes above a peer area, such
+//! as one for every path or for `rooms`, is refused for every client. So an
+//! iroh-live node can trust the relay with `live` and with a room, see
+//! [`MediaRelayConfig::with_trusted_prefix`](iroh_live_node::MediaRelayConfig::with_trusted_prefix).
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`].
@@ -109,8 +110,8 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use axum::response::IntoResponse;
 use clap::{Args, FromArgMatches};
 use include_dir::{Dir, include_dir};
-use iroh::{EndpointId, protocol::Router};
-use iroh_live_node::PathOwnership;
+use iroh::protocol::Router;
+use iroh_live_node::{PeerArea, PeerAreas};
 use moq_net::Prefix;
 use n0_error::{AnyError, e};
 use tracing::warn;
@@ -119,7 +120,6 @@ mod access;
 mod admission;
 mod error;
 mod iroh_sessions;
-mod paths;
 #[cfg(feature = "test-util")]
 pub mod pull;
 #[cfg(not(feature = "test-util"))]
@@ -132,7 +132,6 @@ mod watched;
 pub use self::{
     access::{Access, AccessMode},
     error::Error,
-    paths::default_paths,
     pull::Limits as PullLimits,
     relay::{Relay, ShutdownTrigger, bind_endpoint},
 };
@@ -168,13 +167,6 @@ pub struct Config {
     /// Bounds how long a session may stay after its GOAWAY, at shutdown or when asked to reconnect.
     #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = humantime::parse_duration)]
     pub drain_timeout: Duration,
-    /// The rule that says which iroh client owns which path, such as `live/<its id>/...`.
-    ///
-    /// Inside the rule's domain a client publishes only at its own paths, and
-    /// the relay pulls a ticket only from the peer that owns its path.
-    /// Defaults to [`default_paths`]. No flag sets it, only code.
-    #[arg(skip = default_paths())]
-    pub paths: Arc<dyn PathOwnership<EndpointId>>,
 }
 
 /// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags.
@@ -183,9 +175,9 @@ pub struct Config {
 pub struct AuthConfig {
     /// Opens the relay: every session reads every broadcast, and no token is verified.
     ///
-    /// Unidentified clients publish under `anon/`, iroh clients at their own
-    /// paths. Meant for local and development use; conflicts with every other
-    /// access setting.
+    /// Unidentified clients publish under `anon/`, iroh clients at their
+    /// spots in `live`. Meant for local and development use; conflicts with
+    /// every other access setting.
     #[arg(id = "auth_open", long = "auth-open")]
     pub open: bool,
 
@@ -205,7 +197,7 @@ pub struct AuthConfig {
     #[arg(id = "auth_open_pulls", long = "auth-open-pulls")]
     pub open_pulls: bool,
 
-    /// Lets iroh clients also publish at their own paths, `live/<id>/...` by default.
+    /// Lets iroh clients also publish at their spots in the peer areas without groups, such as `live/<id>/...`.
     ///
     /// Any value but `none` makes the relay private.
     #[arg(
@@ -220,9 +212,8 @@ pub struct AuthConfig {
     /// Lets sessions without a token publish under these prefixes, and makes the relay private.
     ///
     /// A prefix covers its path and every path beneath it; `""` covers every
-    /// path. Wildcards are refused, and a publish prefix may not reach under
-    /// `live/` or `rooms/`, where only iroh clients publish, at their own
-    /// paths.
+    /// path. Wildcards are refused, and a publish prefix may not lie in or
+    /// above a peer area, where only iroh clients publish, at their spots.
     #[arg(
         id = "auth_public_publish",
         long = "auth-public-publish",
@@ -261,18 +252,52 @@ pub struct AuthConfig {
     /// token; an unidentified client's session closes as expired.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
     pub max_session: Duration,
+
+    /// Declares a peer area beside `live/{peer}` and `rooms/{group}/{peer}`, such as `studio/a/{peer}`.
+    ///
+    /// Inside a peer area an iroh client publishes only at its spot,
+    /// `<prefix>/<its id>/...`, whatever its token grants, and a token that
+    /// publishes above one is refused. `<prefix>/{group}/{peer}` declares a
+    /// peer area for each group beneath `<prefix>`, as rooms use. Repeatable.
+    /// The defaults stay, since nodes trust a media relay with `live` by
+    /// default. On an open relay a peer area lies outside `anon/`, where
+    /// unidentified clients publish.
+    #[arg(id = "peer_area", long = "peer-area", value_name = "PATTERN")]
+    pub peer_areas: Vec<PeerArea>,
 }
 
-/// Which iroh clients may also publish at their own paths, the value of `--auth-own-paths`.
+impl AuthConfig {
+    /// Returns the relay's peer areas: `live/{peer}`, `rooms/{group}/{peer}` and those of `--peer-area`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::AccessConfig`] when a declaration overlaps another.
+    pub fn peer_areas(&self) -> Result<PeerAreas, Error> {
+        let rooms = PeerArea::per_group("rooms".parse().expect("a valid prefix"));
+        let defaults = PeerAreas::default()
+            .with_area(rooms)
+            .expect("live and rooms lie apart");
+        self.peer_areas
+            .iter()
+            .try_fold(defaults, |areas, area| areas.with_area(area.clone()))
+            .map_err(|err| {
+                e!(Error::AccessConfig {
+                    message: format!("--peer-area: {err}"),
+                })
+            })
+    }
+}
+
+/// Which iroh clients may also publish at their spots, the value of `--auth-own-paths`.
 ///
-/// A client's own paths are those [`Config::paths`] lists for its endpoint
-/// id, `live/<id>/...` by default. This setting never covers a room path,
+/// A client's spots here are those in the peer areas without groups,
+/// `live/<id>/...` by default. This setting never covers a room path,
 /// `rooms/<room id>/<id>/...`: a client publishes there only with a token
 /// that names the room.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPathsFor {
-    /// No client: a token grants what it states, cut to own paths under `live/` and in named rooms.
+    /// No client: a token grants what it states, cut to the client's spots in the peer areas.
     #[default]
     None,
     /// Every client, with or without a token, which lets anyone publish.
@@ -474,6 +499,35 @@ mod tests {
             parse(&[]).unwrap().auth.max_session
         );
         assert_eq!(config.drain_timeout, moq_relay::DEFAULT_DRAIN_TIMEOUT);
+    }
+
+    /// `--peer-area` adds to the fixed peer areas, and an overlapping one is refused.
+    #[test]
+    fn a_peer_area_flag_adds_to_live_and_rooms() {
+        let config = parse(&[
+            "--peer-area",
+            "studio/a/{peer}",
+            "--peer-area",
+            "events/{group}/{peer}",
+            "--peer-area",
+            "live/{peer}",
+        ])
+        .expect("patterns");
+        let areas = config.auth.peer_areas().expect("apart");
+        let declared: Vec<String> = areas.iter().map(ToString::to_string).collect();
+        for pattern in [
+            "live/{peer}",
+            "rooms/{group}/{peer}",
+            "studio/a/{peer}",
+            "events/{group}/{peer}",
+        ] {
+            assert!(declared.iter().any(|area| area == pattern), "{pattern}");
+        }
+        assert_eq!(declared.len(), 4, "{declared:?}");
+        let config = parse(&["--peer-area", "live/eu/{peer}"]).expect("a pattern");
+        let err = config.auth.peer_areas().expect_err("overlaps live");
+        assert!(matches!(err, Error::AccessConfig { .. }), "{err:#}");
+        parse(&["--peer-area", "studio"]).expect_err("not a pattern");
     }
 
     #[test]

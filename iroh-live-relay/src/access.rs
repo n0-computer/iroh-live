@@ -1,17 +1,17 @@
 //! The relay's access modes, and the access state it decides sessions with.
 
 use std::{
-    sync::{Arc, RwLock},
+    sync::{Arc, RwLock, atomic::AtomicBool},
     time::{Duration, SystemTime},
 };
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    Grant, PathOwnership,
+    Grant, PeerAreas,
     policy::{DynPolicy, Policy},
 };
 use moq_ext_access::policy::Verify;
-use moq_net::Prefix;
+use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::watch;
@@ -20,7 +20,6 @@ use tracing::info;
 use crate::{
     Config, Error, OwnPathsFor,
     admission::{ANON, Anonymous, identified_policy},
-    paths::domain_roots,
     tokens::IrohTokens,
     watched::KeyFile,
 };
@@ -32,7 +31,7 @@ pub enum AccessMode {
     /// Every session reads every broadcast, and the relay verifies no tokens.
     ///
     /// Unidentified clients publish under `anon/`, identified clients at their
-    /// own paths. Selected by `--auth-open`.
+    /// spots in `live`. Selected by `--auth-open`.
     Open,
     /// Token holders get what their token grants, others the `--auth-public-*` prefixes.
     Private,
@@ -48,9 +47,8 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
-    /// Which iroh client owns which path, from [`Config::paths`].
-    #[debug(skip)]
-    paths: Arc<dyn PathOwnership<EndpointId>>,
+    /// The relay's peer areas, from [`AuthConfig::peer_areas`](crate::AuthConfig::peer_areas).
+    areas: PeerAreas,
     /// What a session without a credential gets.
     pub(crate) anonymous: Anonymous,
     /// Decides iroh clients unless the relay got another policy.
@@ -72,6 +70,8 @@ pub struct Access {
     warnings: Vec<String>,
     /// Counts the changes that recheck the live sessions.
     changes: Arc<watch::Sender<u64>>,
+    /// Set once a grant above a peer area has warned.
+    pub(crate) warned_grant_above_area: Arc<AtomicBool>,
     /// Reads the files once a second while any clone lives.
     #[debug(skip)]
     file_check: Option<Arc<AbortOnDropHandle<()>>>,
@@ -84,16 +84,16 @@ impl Access {
         self.mode
     }
 
-    /// Returns the relay's ownership rule, from [`Config::paths`].
-    pub(crate) fn paths(&self) -> &dyn PathOwnership<EndpointId> {
-        &*self.paths
+    /// Returns the relay's peer areas.
+    pub(crate) fn areas(&self) -> &PeerAreas {
+        &self.areas
     }
 
     /// Returns the relay's default policy for iroh clients.
     ///
     /// A token gets what it grants, no token the public prefixes. On an open
-    /// relay every client reads everything and publishes at the paths
-    /// [`Config::paths`] gives it.
+    /// relay every client reads everything and publishes at its spots in the
+    /// peer areas without groups, such as `live/<id>`.
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()
@@ -166,16 +166,17 @@ impl Access {
             ));
         }
         let mode = config.mode();
+        let areas = config.auth.peer_areas()?;
         let key_file = config.auth.key.as_deref().map(KeyFile::load).transpose()?;
         // A token without a matching key or principal is refused, never
         // taken for no token.
-        let tokens =
-            (mode == AccessMode::Private).then(|| IrohTokens::new(key_file.clone(), config));
+        let tokens = (mode == AccessMode::Private)
+            .then(|| IrohTokens::new(key_file.clone(), config, &areas));
         let anonymous = Anonymous::new(
             mode == AccessMode::Open,
             config.anonymous(),
             config.auth.own_paths == OwnPathsFor::Everyone,
-            config.paths.clone(),
+            areas.clone(),
         );
         let default_iroh = identified_policy(anonymous.clone(), tokens.clone());
         // No fallback: a pull needs a chain, since a JWT never pulls.
@@ -184,10 +185,10 @@ impl Access {
             .map(|tokens| {
                 Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
             });
-        let (summary, warnings) = config.describe(mode);
+        let (summary, warnings) = config.describe(mode, &areas);
         Ok(Self {
             mode,
-            paths: config.paths.clone(),
+            areas,
             anonymous,
             iroh: Arc::new(RwLock::new(default_iroh.clone())),
             default_iroh,
@@ -199,6 +200,7 @@ impl Access {
             summary,
             warnings,
             changes: Arc::new(watch::Sender::new(0)),
+            warned_grant_above_area: Arc::default(),
             file_check: None,
         })
     }
@@ -333,26 +335,30 @@ impl Config {
                 )));
             }
         }
-        if let Some(prefix) = auth
-            .public_publish
-            .iter()
-            .find(|prefix| self.paths.domain().overlaps(prefix.as_str()))
-        {
+        let areas = auth.peer_areas()?;
+        // A session without a token has no spot, so a public prefix keeps
+        // nothing in a peer area, and one above a peer area is refused.
+        let outside = |prefix: &Prefix| {
+            areas
+                .cut_publish(None, &Prefixes::from(prefix.clone()))
+                .is_ok_and(|kept| kept.matches(prefix.as_str()))
+        };
+        if let Some(prefix) = auth.public_publish.iter().find(|prefix| !outside(prefix)) {
             return Err(config_error(format!(
-                "--auth-public-publish {prefix:?} lets sessions without a token publish under {}, \
-                 where only iroh publishers publish, at their own paths, and viewers cannot tell \
-                 them from the real publisher; use a prefix outside {}, such as demo",
-                domain_roots(&*self.paths, "or"),
-                domain_roots(&*self.paths, "and"),
+                "--auth-public-publish {prefix:?} lets sessions without a token publish in or \
+                 above a peer area, {}, where only iroh publishers publish, at their spots, and \
+                 viewers cannot tell them from the real publisher; use a prefix outside them, \
+                 such as demo",
+                declarations(&areas),
             )));
         }
-        // Grants are cut to own paths only inside the domain, so an own path
-        // outside it would be open to any token or public grant. The check
-        // uses one sample client and misses a rule whose paths differ in shape
-        // from client to client.
-        let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
-        if let Err(err) = moq_ext_access::check_rule(&*self.paths, &sample) {
-            return Err(config_error(err.to_string()));
+        // On an open relay unidentified clients publish under `anon`.
+        let anon: Prefix = ANON.parse().expect("a valid prefix");
+        if self.mode() == AccessMode::Open && !outside(&anon) {
+            return Err(config_error(format!(
+                "--peer-area must lie outside {ANON}/, where unidentified clients publish on an \
+                 open relay; a peer area there would leave them nothing to publish or refuse them"
+            )));
         }
         if auth.max_token_lifetime.is_zero() {
             return Err(config_error(
@@ -376,14 +382,15 @@ impl Config {
     }
 
     /// Returns the startup line that names the access mode, and the warnings.
-    fn describe(&self, mode: AccessMode) -> (String, Vec<String>) {
+    fn describe(&self, mode: AccessMode, areas: &PeerAreas) -> (String, Vec<String>) {
         let auth = &self.auth;
         let summary;
         let mut warnings = Vec::new();
         if mode == AccessMode::Open {
             summary = format!(
                 "access: open; every session reads everything, unidentified clients publish \
-                 under {ANON}/ and identified (iroh) clients at their own paths"
+                 under {ANON}/ and identified (iroh) clients at their spots in the peer areas \
+                 without groups, such as live/<id>/"
             );
             warnings.push(
                 "access is open: anyone who reaches the relay reads every broadcast on it; replace \
@@ -408,12 +415,12 @@ impl Config {
             } else if let Some(prefix) = auth
                 .public_subscribe
                 .iter()
-                .find(|prefix| self.paths.domain().overlaps(prefix.as_str()))
+                .find(|prefix| in_a_peer_area(areas, prefix))
             {
                 warnings.push(format!(
                     "--auth-public-subscribe {prefix:?} lets sessions without a token read iroh \
-                     publishers' broadcasts under {}",
-                    domain_roots(&*self.paths, "or"),
+                     publishers' broadcasts in {}",
+                    declarations(areas),
                 ));
             }
             let http = self.http_bind.unwrap_or(self.bind);
@@ -431,7 +438,7 @@ impl Config {
             || auth
                 .public_subscribe
                 .iter()
-                .any(|prefix| self.paths.domain().overlaps(prefix.as_str()));
+                .any(|prefix| in_a_peer_area(areas, prefix));
         if auth.open_pulls && anonymous_pulls {
             warnings.push(
                 "--auth-open-pulls: sessions without a token may make the relay dial any iroh endpoint"
@@ -440,6 +447,22 @@ impl Config {
         }
         (summary, warnings)
     }
+}
+
+/// Reports whether `prefix` lies in or above a peer area of `areas`.
+fn in_a_peer_area(areas: &PeerAreas, prefix: &Prefix) -> bool {
+    areas
+        .iter()
+        .any(|area| area.prefix().overlaps(prefix.as_str()))
+}
+
+/// Returns the patterns of `areas` for a message, as in `live/{peer} or rooms/{group}/{peer}`.
+fn declarations(areas: &PeerAreas) -> String {
+    areas
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" or ")
 }
 
 /// Returns `prefixes` for the startup line: quoted, `""` for every path, or `none`.

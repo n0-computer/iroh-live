@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Peer, TIMEOUT, step};
+use common::{Peer, TIMEOUT, live, step};
 use iroh_live_node::{Grant, NodeConfig, policy};
 use moq_net::SessionError;
 use n0_tracing_test::traced_test;
@@ -40,8 +40,7 @@ async fn closed_resolves_when_the_last_handle_drops() {
 #[tokio::test]
 #[traced_test]
 async fn decided_grant_reports_the_policy_grant_not_the_session_grant() {
-    let alice =
-        Peer::bare(NodeConfig::default().with_policy(policy::Open(Grant::everything()))).await;
+    let alice = Peer::bare(NodeConfig::default().with_policy(policy::Open(live()))).await;
     assert_eq!(alice.node.id(), alice.id());
     let bob = Peer::bare(NodeConfig::default()).await;
     assert_eq!(alice.node.decided_grant(bob.id()), None, "no session yet");
@@ -49,10 +48,7 @@ async fn decided_grant_reports_the_policy_grant_not_the_session_grant() {
     let session = step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("connect");
-    assert_eq!(
-        alice.node.decided_grant(bob.id()),
-        Some(Grant::everything())
-    );
+    assert_eq!(alice.node.decided_grant(bob.id()), Some(live()));
     // The session may publish at bob's own paths alone.
     let granted = session.grant();
     assert!(granted.allows_publish(&format!("live/{}/cam", bob.id())));

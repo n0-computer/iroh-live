@@ -13,15 +13,30 @@ use crate::{
     NodeConfig, Publication, Via,
     policy::Open,
     publish::ResolvedAudience,
-    test_util::{TestNode, eventually, routed, step},
+    test_util::{TestNode, eventually, routed, step, with_groups},
 };
 
-/// The root of the test peer group.
-const ROOT: &str = "party";
+/// The root of the test peer group, in the group's peer area that [`with_groups`] declares.
+const ROOT: &str = "groups/party";
+
+/// Spawns a node that declares `groups/{group}/{peer}`, whose policy lets every peer read everything and publish at its spot in `live`.
+async fn open() -> TestNode {
+    spawn(Grant::publish_under(prefix("live"))).await
+}
+
+/// Spawns a node that declares `groups/{group}/{peer}`, whose policy grants every peer `grant`.
+async fn spawn(grant: Grant) -> TestNode {
+    TestNode::spawn(with_groups(NodeConfig::default().with_policy(Open(grant)))).await
+}
+
+/// Parses `text` as a prefix.
+fn prefix(text: &str) -> Prefix {
+    text.parse().expect("a prefix")
+}
 
 #[tokio::test]
 async fn another_nodes_peer_group_is_refused() {
-    let (a, b) = (TestNode::open().await, TestNode::open().await);
+    let (a, b) = (open().await, open().await);
     let group_a = a.node.peer_group(ROOT).unwrap();
     let group_b = b.node.peer_group(ROOT).unwrap();
     group_a.set_members([SecretKey::generate().public()]);
@@ -51,11 +66,7 @@ async fn another_nodes_peer_group_is_refused() {
 #[traced_test]
 async fn a_pending_relay_read_ends_with_its_peer_group() {
     use std::future::IntoFuture;
-    let (a, relay, other) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (a, relay, other) = (open().await, open().await, open().await);
     let group = a.node.peer_group(ROOT).unwrap();
     let owner = SecretKey::generate().public();
     group.set_members([owner]);
@@ -69,7 +80,7 @@ async fn a_pending_relay_read_ends_with_its_peer_group() {
             .is_err()
     );
     drop(group);
-    // Once the root is gone, the untrusted relay could serve the path.
+    // The read was made under the root, so it ends once the root goes.
     let _cam = publish_at(&other, path.as_str(), Audience::Granted).unwrap();
     let result = step("the read ends with its root", read).await;
     assert!(matches!(result, Err(Error::NoRoute { .. })), "{result:?}");
@@ -79,10 +90,11 @@ async fn a_pending_relay_read_ends_with_its_peer_group() {
 #[traced_test]
 async fn a_pending_read_ends_when_a_peer_group_comes_to_cover_its_path() {
     use std::future::IntoFuture;
-    let (a, other) = (TestNode::open().await, TestNode::open().await);
-    let _other = attach(&a, &other);
+    let (a, other) = (open().await, open().await);
+    let _other = attach_trusted(&a, &other);
     let path = format!("{ROOT}/{}/cam", SecretKey::generate().public());
-    // Outside every root the read waits on the route table for a media relay.
+    // Where no peer group lives, the owner cannot be reached, and the read
+    // waits briefly for a trusted media relay.
     let mut read = a.node.subscribe(path.as_str()).into_future();
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut read)
@@ -97,7 +109,7 @@ async fn a_pending_read_ends_when_a_peer_group_comes_to_cover_its_path() {
 
 #[tokio::test]
 async fn a_read_of_an_own_peer_group_publication_stays_open() {
-    let a = TestNode::open().await;
+    let a = open().await;
     let group = a.node.peer_group(ROOT).unwrap();
     let publication: Publication = a.node.publish("cam").in_peer_group(&group).build().unwrap();
     let sub = a.node.subscribe(publication.path().clone()).await.unwrap();
@@ -160,20 +172,27 @@ fn link_grant(node: &TestNode, peer: EndpointId) -> Option<auth::Grant> {
 
 #[tokio::test]
 #[traced_test]
-async fn overlapping_roots_and_foreign_audiences_are_refused() {
-    let node = TestNode::open().await;
+async fn nested_roots_and_foreign_audiences_are_refused() {
+    let node = open().await;
     let group = node.node.peer_group(ROOT).expect("a peer group");
-    for root in ["party/room", ""] {
-        let err = node.node.peer_group(root).expect_err("an overlapping root");
+    for root in ["groups/party/room", ""] {
+        let err = node
+            .node
+            .peer_group(root)
+            .expect_err("a root beneath a root");
         assert!(
-            matches!(err, Error::RootOverlap { .. } | Error::InvalidPath { .. }),
+            matches!(
+                err,
+                Error::NotAGroupPeerArea { .. } | Error::InvalidPath { .. }
+            ),
             "{err:#}"
         );
     }
-    let err = publish_at(&node, "party/me/cam", Audience::Granted)
+    let err = publish_at(&node, "groups/party/me/cam", Audience::Granted)
         .expect_err("another audience under the root");
     assert!(matches!(err, Error::PeerGroupMismatch { .. }), "{err:#}");
-    let _cam = publish_at(&node, "party/me/cam", group.audience()).expect("the group's audience");
+    let _cam =
+        publish_at(&node, "groups/party/me/cam", group.audience()).expect("the group's audience");
     let err = publish_at(&node, "elsewhere/cam", group.audience())
         .expect_err("the group's audience outside its root");
     assert!(matches!(err, Error::PeerGroupMismatch { .. }), "{err:#}");
@@ -183,7 +202,7 @@ async fn overlapping_roots_and_foreign_audiences_are_refused() {
     assert!(matches!(err, Error::PeerGroupMismatch { .. }), "{err:#}");
 
     let publication =
-        publish_at(&node, "party/me/mic", group.audience()).expect("the group's audience");
+        publish_at(&node, "groups/party/me/mic", group.audience()).expect("the group's audience");
     let err = publication
         .set_audience(Audience::Granted)
         .expect_err("another audience under the root");
@@ -211,71 +230,68 @@ async fn overlapping_roots_and_foreign_audiences_are_refused() {
             audiences
                 .iter()
                 .all(|(path, peer_group, audience)| match path.as_str() {
-                    "party/me/mic" => *peer_group == Some(group.id()),
+                    "groups/party/me/mic" => *peer_group == Some(group.id()),
                     _ => *audience == ResolvedAudience::Granted,
                 }),
             "a refused change keeps the audience: {audiences:?}"
         );
     }
 
-    let _taken = publish_at(&node, "other/cam", Audience::Granted).expect("publish");
+    let _taken = publish_at(&node, "groups/other/cam", Audience::Granted).expect("publish");
     let err = node
         .node
-        .peer_group("other")
+        .peer_group("groups/other")
         .expect_err("a publication with another audience under the root");
     assert!(matches!(err, Error::PeerGroupMismatch { .. }), "{err:#}");
     node.shutdown().await;
 }
 
-/// A root that overlaps the domain of the node's convention is refused, nested ones included.
+/// A peer group lives only at the root of a group's peer area.
 #[tokio::test]
 #[traced_test]
-async fn a_root_that_overlaps_the_nodes_convention_is_refused() {
-    let node = TestNode::open().await;
+async fn a_root_outside_a_groups_peer_area_is_refused() {
+    let node = open().await;
     let other = iroh::SecretKey::generate().public();
     for root in [
         "live".to_owned(),
         format!("live/{}", node.id()),
         format!("live/{other}"),
         format!("live/{other}/cam"),
+        "livestream".to_owned(),
+        "party".to_owned(),
+        "groups".to_owned(),
+        format!("{ROOT}/{other}"),
     ] {
         let err = node
             .node
             .peer_group(root.as_str())
-            .expect_err("a root the convention uses");
-        assert!(matches!(err, Error::RootOverlap { .. }), "{root}: {err:#}");
+            .expect_err("not a group's peer area");
+        assert!(
+            matches!(err, Error::NotAGroupPeerArea { .. }),
+            "{root}: {err:#}"
+        );
     }
     node.node
-        .peer_group("livestream")
-        .expect("a root beside the convention's");
+        .peer_group("groups/livestream")
+        .expect("a group's peer area");
     node.shutdown().await;
 
-    let fleet = TestNode::spawn(
-        NodeConfig::default()
-            .with_paths(crate::LivePaths::with_root(
-                "fleet/eu".parse().expect("a prefix"),
-            ))
-            .expect("a valid convention"),
-    )
-    .await;
-    for root in ["fleet", "fleet/eu"] {
-        let err = fleet
-            .node
-            .peer_group(root)
-            .expect_err("a root the convention uses");
-        assert!(matches!(err, Error::RootOverlap { .. }), "{root}: {err:#}");
+    // A node declares no group's peer area by default.
+    let plain = TestNode::open().await;
+    for root in ["rooms/abc", ROOT] {
+        let err = plain.node.peer_group(root).expect_err("nothing declared");
+        assert!(
+            matches!(err, Error::NotAGroupPeerArea { .. }),
+            "{root}: {err:#}"
+        );
     }
-    fleet
-        .node
-        .peer_group("live")
-        .expect("live is free under another convention");
-    fleet.shutdown().await;
+    plain.shutdown().await;
 }
 
 #[tokio::test]
 #[traced_test]
 async fn a_second_peer_group_at_a_root_is_refused_while_the_first_lives() {
-    let node = TestNode::open().await;
+    let node = open().await;
     let group = node.node.peer_group(ROOT).expect("a peer group");
     let err = node.node.peer_group(ROOT).expect_err("the root is taken");
     assert!(matches!(err, Error::RootOverlap { .. }), "{err:#}");
@@ -292,7 +308,7 @@ async fn a_second_peer_group_at_a_root_is_refused_while_the_first_lives() {
 #[tokio::test]
 #[traced_test]
 async fn members_follow_set_members_without_the_own_id() {
-    let node = TestNode::open().await;
+    let node = open().await;
     let group = node.node.peer_group(ROOT).expect("a peer group");
     let other = iroh::SecretKey::generate().public();
     let members = || {
@@ -310,11 +326,7 @@ async fn members_follow_set_members_without_the_own_id() {
 #[tokio::test]
 #[traced_test]
 async fn members_read_each_other_and_an_outsider_reads_nothing() {
-    let (alice, bob, outsider) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (alice, bob, outsider) = (open().await, open().await, open().await);
     let (groups, path, cam) = member_cam(&bob, &alice);
     assert_eq!(path, groups[1].path_for(alice.id(), "cam").expect("a path"));
 
@@ -345,10 +357,12 @@ async fn members_read_each_other_and_an_outsider_reads_nothing() {
 #[tokio::test]
 #[traced_test]
 async fn a_forging_member_never_answers_a_read_of_another_member() {
-    let mut grant = Grant::everything();
-    grant.publish = Prefixes::from(ROOT.parse::<Prefix>().expect("a prefix"));
-    let party_node = || TestNode::spawn(NodeConfig::default().with_policy(Open(grant.clone())));
-    let (alice, bob, carol) = (party_node().await, party_node().await, party_node().await);
+    let grant = Grant::publish_under(prefix(ROOT));
+    let (alice, bob, carol) = (
+        spawn(grant.clone()).await,
+        spawn(grant.clone()).await,
+        spawn(grant).await,
+    );
     let groups = peer_groups(&[&alice, &bob, &carol]);
     let path = groups[2].path_for(bob.id(), "cam").expect("a path");
     let _forged: Publication = carol
@@ -387,8 +401,11 @@ async fn members_share_a_path_beside_the_root_through_the_policy() {
     let grant = Grant::subscribe_only()
         .with_publish_prefix("board")
         .expect("a prefix");
-    let party_node = || TestNode::spawn(NodeConfig::default().with_policy(Open(grant.clone())));
-    let (alice, bob, carol) = (party_node().await, party_node().await, party_node().await);
+    let (alice, bob, carol) = (
+        spawn(grant.clone()).await,
+        spawn(grant.clone()).await,
+        spawn(grant).await,
+    );
     let groups = peer_groups(&[&alice, &bob, &carol]);
     let members = [alice.id(), bob.id(), carol.id()];
     let _boards: Vec<Publication> = [&bob, &carol]
@@ -427,61 +444,88 @@ async fn members_share_a_path_beside_the_root_through_the_policy() {
     }
 }
 
-/// A policy grant above a peer group's root never lets a member announce another member's path.
+/// A policy grant above a group's peer area is refused, so no member reaches another's spot through it.
 #[tokio::test]
 #[traced_test]
-async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
-    for (root, above) in [(ROOT, ""), ("rooms/party", "rooms")] {
-        let mut grant = Grant::everything();
-        grant.publish = match above {
-            "" => Prefixes::all(),
-            above => Prefixes::from(above.parse::<Prefix>().expect("a prefix")),
-        };
-        let party_node = || TestNode::spawn(NodeConfig::default().with_policy(Open(grant.clone())));
-        let (alice, bob, carol) = (party_node().await, party_node().await, party_node().await);
-        let groups: Vec<PeerGroup> = [&alice, &bob, &carol]
-            .iter()
-            .map(|node| {
-                let group = node.node.peer_group(root).expect("a peer group");
-                group.set_members([alice.id(), bob.id(), carol.id()]);
-                group
-            })
-            .collect();
-        let path = groups[2].path_for(bob.id(), "cam").expect("a path");
-        let _forged: Publication = carol
-            .node
-            .publish_at(&path)
-            .in_peer_group(&groups[2])
-            .build()
-            .expect("carol publishes at bob's path");
-        let err = step(
-            "alice refuses carol's forged path",
-            alice.node.subscribe(&path).from(carol.id()),
-        )
-        .await
-        .expect_err("carol may not announce bob's path to alice");
-        assert!(
-            matches!(err, Error::PublisherMismatch { .. }),
-            "{above:?}: {err:#}"
-        );
-        // The read refused before dialing, so check the grant of a session.
-        step("alice dials carol", alice.node.connect(carol.id()))
+async fn a_grant_above_a_groups_peer_area_is_refused() {
+    for above in [Prefixes::all(), Prefixes::from(prefix("groups"))] {
+        let grant = Grant::publish_under(above.clone());
+        let (alice, carol) = (spawn(grant.clone()).await, spawn(grant).await);
+        let _groups = peer_groups(&[&alice, &carol]);
+        let err = step("alice dials carol", alice.node.connect(carol.id()))
             .await
-            .expect("a session with carol");
-        let carols = link_grant(&alice, carol.id()).expect("a grant");
-        assert!(!carols.publish.matches(path.as_str()), "{above:?}");
-        let own = groups[0].path_for(carol.id(), "cam").expect("a path");
-        assert!(carols.publish.matches(own.as_str()), "{above:?}");
-        let err = step(
-            "alice reads the path from relays",
-            alice.node.subscribe(&path).via(Via::Relays),
-        )
-        .await
-        .expect_err("no media relay carries a peer group's broadcast");
-        assert!(matches!(err, Error::NoRoute { .. }), "{err:#}");
-        for node in [alice, bob, carol] {
+            .expect_err("a grant above a peer area");
+        assert!(matches!(err, Error::Rejected { .. }), "{above:?}: {err:#}");
+        assert!(
+            link_grant(&alice, carol.id()).is_none(),
+            "{above:?}: a session runs on the refused grant"
+        );
+        for node in [alice, carol] {
             node.shutdown().await;
         }
+    }
+}
+
+/// While a peer group lives, a policy grant of its root gives a non-member nothing, and its announcement never enters the table.
+#[tokio::test]
+#[traced_test]
+async fn a_non_members_announcement_never_enters_a_live_groups_area() {
+    let grant = Grant::publish_under(prefix(ROOT));
+    let (bob, mallory) = (spawn(grant.clone()).await, spawn(grant).await);
+    let group = bob.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([SecretKey::generate().public()]);
+    let path = format!("{ROOT}/{}/cam", mallory.id());
+    let _cam = publish_at(&mallory, &path, Audience::Granted).expect("publish");
+    step("mallory dials bob", mallory.node.connect(bob.id()))
+        .await
+        .expect("connect");
+    eventually("bob registers mallory's session", || {
+        link_grant(&bob, mallory.id()).is_some()
+    })
+    .await;
+    let grant = link_grant(&bob, mallory.id()).expect("a grant");
+    assert!(!grant.publish.matches(&path), "{grant:?}");
+    let table = bob.node.route_table();
+    let request =
+        tokio::time::timeout(Duration::from_millis(500), table.request(&path, None)).await;
+    assert!(
+        !matches!(request, Ok(Ok(_))),
+        "a non-member's announcement entered the table"
+    );
+
+    // Once the peer group ends, the area's root grants mallory her spot again.
+    drop(group);
+    eventually("bob grants mallory her spot", || {
+        link_grant(&bob, mallory.id()).is_some_and(|grant| grant.publish.matches(&path))
+    })
+    .await;
+    routed(&bob.node, &path).await;
+    for node in [bob, mallory] {
+        node.shutdown().await;
+    }
+}
+
+/// A read of a non-member's path under a live peer group claims nothing for it.
+#[tokio::test]
+#[traced_test]
+async fn a_from_read_of_a_non_member_claims_nothing_under_a_live_group() {
+    let (bob, mallory) = (
+        spawn(Grant::subscribe_only()).await,
+        spawn(Grant::subscribe_only()).await,
+    );
+    let group = bob.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([SecretKey::generate().public()]);
+    let path = format!("{ROOT}/{}/cam", mallory.id());
+    let _cam = publish_at(&mallory, &path, Audience::Granted).expect("publish");
+    let err = step(
+        "bob reads mallory's path",
+        bob.node.subscribe(path.as_str()).from(mallory.id()),
+    )
+    .await
+    .expect_err("the read claims nothing for a non-member");
+    assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
+    for node in [bob, mallory] {
+        node.shutdown().await;
     }
 }
 
@@ -492,7 +536,7 @@ async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
 #[tokio::test]
 #[traced_test]
 async fn a_read_of_a_member_never_resolves_another_route() {
-    let (alice, bob) = (TestNode::open().await, TestNode::open().await);
+    let (alice, bob) = (open().await, open().await);
     let (groups, path, _cam) = member_cam(&alice, &bob);
     let _local: Publication = alice
         .node
@@ -514,13 +558,13 @@ async fn a_read_of_a_member_never_resolves_another_route() {
 #[tokio::test]
 #[traced_test]
 async fn a_media_relay_node_is_never_offered_a_peer_group_publication() {
-    let relay = TestNode::spawn(
+    let relay = TestNode::spawn(with_groups(
         NodeConfig::default()
             .with_media_relay_role()
-            .with_policy(Open(Grant::everything())),
-    )
+            .with_policy(Open(Grant::publish_under(prefix("live")))),
+    ))
     .await;
-    let publisher = TestNode::open().await;
+    let publisher = open().await;
     let groups = peer_groups(&[&relay, &publisher]);
     let cam: Publication = publisher
         .node
@@ -565,10 +609,9 @@ fn attach(node: &TestNode, relay: &TestNode) -> MediaRelayLink {
         .expect("attach")
 }
 
-/// Attaches `node` to `relay`, as [`attach`] does, trusted under [`ROOT`].
+/// Attaches `node` to `relay`, as [`attach`] does, trusted for [`ROOT`].
 fn attach_trusted(node: &TestNode, relay: &TestNode) -> MediaRelayLink {
-    let config =
-        MediaRelayConfig::iroh(relay.id()).with_trusted_root(ROOT.parse().expect("a prefix"));
+    let config = MediaRelayConfig::iroh(relay.id()).with_trusted_prefix(prefix(ROOT));
     node.node.attach_relay(config).expect("attach")
 }
 
@@ -576,7 +619,7 @@ fn attach_trusted(node: &TestNode, relay: &TestNode) -> MediaRelayLink {
 #[tokio::test]
 #[traced_test]
 async fn a_trusted_relay_serves_a_members_path() {
-    let (alice, relay) = (TestNode::open().await, TestNode::open().await);
+    let (alice, relay) = (open().await, open().await);
     // Bob never runs a node, so only the media relay can serve his path.
     let bob = SecretKey::generate().public();
     let group = alice.node.peer_group(ROOT).expect("a peer group");
@@ -608,11 +651,7 @@ async fn a_trusted_relay_serves_a_members_path() {
 #[tokio::test]
 #[traced_test]
 async fn the_serving_link_names_one_of_several_relays() {
-    let (alice, other, relay) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (alice, other, relay) = (open().await, open().await, open().await);
     let path = "shows/cam";
     let _cam = publish_at(&relay, path, Audience::Granted).expect("publish");
     let _other = attach(&alice, &other);
@@ -638,11 +677,7 @@ async fn the_serving_link_names_one_of_several_relays() {
 #[tokio::test]
 #[traced_test]
 async fn an_untrusted_relay_never_serves_a_members_path() {
-    let (alice, untrusted, trusted) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (alice, untrusted, trusted) = (open().await, open().await, open().await);
     let bob = SecretKey::generate().public();
     let group = alice.node.peer_group(ROOT).expect("a peer group");
     group.set_members([alice.id(), bob]);
@@ -677,11 +712,7 @@ async fn an_untrusted_relay_never_serves_a_members_path() {
 async fn a_members_broadcasts_end_beside_an_untrusted_relays_route() {
     use n0_future::StreamExt;
 
-    let (alice, bob, untrusted) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (alice, bob, untrusted) = (open().await, open().await, open().await);
     let (_groups, path, cam) = member_cam(&alice, &bob);
     let _forged = publish_at(&untrusted, path.as_str(), Audience::Granted).expect("publish");
     let _untrusted = attach(&alice, &untrusted);
@@ -711,11 +742,7 @@ async fn a_members_broadcasts_end_beside_an_untrusted_relays_route() {
 #[tokio::test]
 #[traced_test]
 async fn a_read_moves_to_a_trusted_relay_attached_later() {
-    let (alice, bob, relay) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (alice, bob, relay) = (open().await, open().await, open().await);
     let (_groups, path, cam) = member_cam(&alice, &bob);
     let read = step("alice reads bob's broadcast", alice.node.subscribe(&path))
         .await
@@ -747,11 +774,7 @@ async fn a_read_moves_to_a_trusted_relay_attached_later() {
 #[tokio::test]
 #[traced_test]
 async fn a_member_reads_directly_beside_a_trusted_relay() {
-    let (alice, bob, relay) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (alice, bob, relay) = (open().await, open().await, open().await);
     let (_groups, path, _cam) = member_cam(&alice, &bob);
     let _link = attach_trusted(&alice, &relay);
 
@@ -764,11 +787,11 @@ async fn a_member_reads_directly_beside_a_trusted_relay() {
     }
 }
 
-/// A media relay trusted under a peer group's root is offered its publications, any other one is not.
+/// A media relay trusted for a peer group's root is offered its publications, any other one is not.
 #[tokio::test]
 #[traced_test]
-async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications() {
-    let node = TestNode::open().await;
+async fn only_a_relay_trusted_for_the_root_is_offered_peer_group_publications() {
+    let node = open().await;
     let group = node.node.peer_group(ROOT).expect("a peer group");
     group.set_members([SecretKey::generate().public()]);
     let cam: Publication = node
@@ -780,9 +803,7 @@ async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications(
     let relay = || SecretKey::generate().public();
     let trusted = node
         .node
-        .attach_relay(
-            MediaRelayConfig::iroh(relay()).with_trusted_root(ROOT.parse().expect("a prefix")),
-        )
+        .attach_relay(MediaRelayConfig::iroh(relay()).with_trusted_prefix(prefix(ROOT)))
         .expect("attach");
     let untrusted = node
         .node
@@ -790,10 +811,7 @@ async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications(
         .expect("attach");
     let elsewhere = node
         .node
-        .attach_relay(
-            MediaRelayConfig::iroh(relay())
-                .with_trusted_root("elsewhere".parse().expect("a prefix")),
-        )
+        .attach_relay(MediaRelayConfig::iroh(relay()).with_trusted_prefix(prefix("elsewhere")))
         .expect("attach");
     let offered = |link: &MediaRelayLink| {
         let state = node.node.shared.state.lock().expect("poisoned");
@@ -813,7 +831,7 @@ async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications(
     );
     assert!(
         !offered(&elsewhere),
-        "a relay trusted under another root is offered the publication"
+        "a relay trusted for another prefix is offered the publication"
     );
     group.set_members([]);
     assert!(
@@ -827,7 +845,7 @@ async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications(
 #[tokio::test]
 #[traced_test]
 async fn a_direct_read_ends_though_the_member_is_listed_again_at_once() {
-    let (alice, bob) = (TestNode::open().await, TestNode::open().await);
+    let (alice, bob) = (open().await, open().await);
     let (groups, path, _cam) = member_cam(&alice, &bob);
     let read = step("alice reads bob's broadcast", alice.node.subscribe(&path))
         .await
@@ -848,7 +866,7 @@ async fn a_direct_read_ends_though_the_member_is_listed_again_at_once() {
 #[tokio::test]
 #[traced_test]
 async fn a_read_of_an_unreachable_member_fails_beside_a_trusted_relay() {
-    let (alice, relay) = (TestNode::open().await, TestNode::open().await);
+    let (alice, relay) = (open().await, open().await);
     let bob = SecretKey::generate().public();
     let group = alice.node.peer_group(ROOT).expect("a peer group");
     group.set_members([alice.id(), bob]);
@@ -869,11 +887,7 @@ async fn a_read_of_an_unreachable_member_fails_beside_a_trusted_relay() {
 #[tokio::test]
 #[traced_test]
 async fn a_read_from_relays_never_takes_a_direct_route() {
-    let (alice, bob, relay) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (alice, bob, relay) = (open().await, open().await, open().await);
     let cam: Publication = bob.node.publish("cam").build().expect("publish");
     let direct = step(
         "alice reads bob's broadcast directly",
@@ -913,7 +927,7 @@ async fn a_read_from_relays_never_takes_a_direct_route() {
 #[tokio::test]
 #[traced_test]
 async fn a_relay_read_ends_at_once_when_the_member_leaves() {
-    let (alice, relay) = (TestNode::open().await, TestNode::open().await);
+    let (alice, relay) = (open().await, open().await);
     let bob = SecretKey::generate().public();
     let group = alice.node.peer_group(ROOT).expect("a peer group");
     group.set_members([alice.id(), bob]);
@@ -948,11 +962,7 @@ async fn a_relay_read_ends_at_once_when_the_member_leaves() {
 #[tokio::test]
 #[traced_test]
 async fn a_read_ends_when_its_peer_group_goes() {
-    let (alice, bob, untrusted) = (
-        TestNode::open().await,
-        TestNode::open().await,
-        TestNode::open().await,
-    );
+    let (alice, bob, untrusted) = (open().await, open().await, open().await);
     let (mut groups, path, _cam) = member_cam(&alice, &bob);
     let _forged = publish_at(&untrusted, path.as_str(), Audience::Granted).expect("publish");
     let _untrusted = attach(&alice, &untrusted);
