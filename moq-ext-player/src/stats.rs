@@ -121,9 +121,7 @@ pub enum MediaKind {
 /// Read with [`Player::timeline`](crate::Player::timeline) for a timeline view
 /// of playback, [`Player::video_timing`](crate::Player::video_timing) for one
 /// picture, or [`VideoBacklog::take`](crate::VideoBacklog::take) with every
-/// picture. From `arrived_at` to `decoded_at` is the time in the
-/// decoder, and from `decoded_at` to `presented_at` the time the playout clock held
-/// the frame. Pictures and audio with the same timestamp should be presented
+/// picture. Pictures and audio with the same timestamp should be presented
 /// together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayoutTiming {
