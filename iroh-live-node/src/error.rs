@@ -153,6 +153,9 @@ pub enum Error {
     ///
     /// The read's [`Via`](crate::Via) rules out every way to reach the path,
     /// or the peer group that covered the path ended while the read waited.
+    /// A read that waits as a peer group comes to cover its path does not
+    /// fail: it keeps waiting under the group's rules, for as long as the
+    /// group lives if the group does not list the publisher.
     #[error("no link can reach {path}")]
     NoRoute { path: Path },
     /// The path could not be resolved.

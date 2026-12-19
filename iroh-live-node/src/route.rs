@@ -315,11 +315,14 @@ impl IntoFuture for SubscribeBuilder<'_> {
 /// - Every other read goes over one session at a time, moves only to another
 ///   session its [`Via`] allows, and ends once none of them serves the path.
 ///
-/// A read also ends at once when the [peer group](crate::PeerGroup) at its
-/// path ends or drops the member it reads, and when its media relay may no
-/// longer serve the path. Stop reading when [`closed`](Self::closed)
-/// resolves: moq cannot close a broadcast read over a session, so a
-/// broadcast taken earlier keeps delivering until it is dropped.
+/// A read made under a [peer group](crate::PeerGroup) ends at once when the
+/// group ends or drops the member it reads. A read made before a group
+/// covers its path ends once the group does not list its publisher, which
+/// can happen as the group forms, since it starts with no members. A read
+/// also ends at once when its media relay may no longer serve the path.
+/// Stop reading when [`closed`](Self::closed) resolves: moq cannot close a
+/// broadcast read over a session, so a broadcast taken earlier keeps
+/// delivering until it is dropped.
 ///
 /// Cheap to clone.
 ///
@@ -535,7 +538,8 @@ impl Subscription {
                 };
                 tokio::select! {
                     () = reading => {}
-                    // `end_now` closes the broadcast before `closed` resolves.
+                    // Dropping `reading` cancels `ended` through its guard,
+                    // and `end_now` then hands out a closed broadcast.
                     () = group.cancelled() => {
                         info!(%path, "the peer group of the path ended, ending the read");
                         end_now(&current, &ended);
