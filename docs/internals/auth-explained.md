@@ -461,7 +461,8 @@ from `CallService::call(peer)` or an answer, adds the peer to the set and
 dials it if no session exists. The new audience recomputes every link grant,
 so the side appears to that peer too, beside every other peer in a call with
 this node or rung by it. Each of them may read the whole side, including the
-unlisted ring track of any other callee whose id it knows. A hang-up removes
+unlisted ring track of any other callee whose id it knows, which tells it when
+this node rang that callee. A hang-up removes
 the peer from the set, and the path disappears from its route table at once.
 [Calls and rooms](../guides/calls-and-rooms.md#calls) describes the rest of
 the protocol, and what a ring track tells such a reader.

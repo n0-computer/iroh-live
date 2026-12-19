@@ -638,11 +638,11 @@ async fn a_relays_route_to_a_callers_path_neither_rings_nor_keeps_it_ringing() {
 
 /// A callee finds no ring in the side's listing, and a probe of another callee's track reads only its newest value.
 ///
-/// The probe shows whether the caller rings that peer now, and nothing of
-/// the rings before.
+/// The probe reads no earlier value, though the group starts still date the
+/// rings, as [`ring_track`] says.
 #[tokio::test]
 #[traced_test]
-async fn a_callee_learns_nothing_of_another_callees_earlier_rings() {
+async fn a_callee_reads_no_earlier_value_of_another_callees_ring() {
     let (a, b, c) = (
         Peer::start().await,
         Peer::start().await,
@@ -731,6 +731,33 @@ async fn an_answered_peer_that_left_leaves_no_ring_track() {
     assert_eq!(again_a.peer(), b.id());
     assert_eq!(again_b.peer(), a.id());
     assert!(held(), "the second answer made the track again");
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A node in the media relay role drops the ring track of a peer it called once the call and the session ended.
+#[tokio::test]
+#[traced_test]
+async fn a_media_relay_node_drops_the_ring_track_of_a_peer_it_called() {
+    let a = Peer::start_with(NodeConfig::default().with_media_relay_role()).await;
+    let b = Peer::start().await;
+    let side = a.calls.side().consume();
+    let held = || side.track(&ring_track(b.id())).is_ok();
+    let placed = ring(&a.calls, b.id());
+    let session = step("a dials b", session_with(&a.node, b.id())).await;
+    assert!(held(), "the call made b's ring track");
+    // Dropping the call hangs up before the aborted task completes.
+    placed.abort();
+    assert!(
+        step("hang up", placed)
+            .await
+            .is_err_and(|err| err.is_cancelled())
+    );
+    assert!(held(), "the open session keeps the track");
+
+    session.close(SessionError::Cancel.into());
+    eventually("a drops b's ring track", || !held()).await;
 
     a.shutdown().await;
     b.shutdown().await;

@@ -91,11 +91,13 @@ const MAX_REOPEN_PAUSE: Duration = Duration::from_secs(30);
 /// names no callee.
 ///
 /// Unlisted hides only the name. Any peer shown the side may ask for the
-/// track of an id it knows, and learns whether this node rings that peer now,
-/// and whether it rang or answered that peer during the peer's current
-/// session with it. It learns nothing older, since the track holds only its
-/// newest value, and [`CallService`] drops it once that peer has no call and
-/// no session with the node.
+/// track of an id it knows, and can tell when this node rang that peer. The
+/// track holds only its newest value, but each value starts a group whose
+/// start is a timestamp, so the reader learns when this node last rang,
+/// answered or gave up on that peer, sees each later ring as it happens, and
+/// may learn when the earlier ones started and ended. That lasts as long as
+/// the peer has a call or a session with this node, since [`CallService`]
+/// drops the track once it has neither.
 #[must_use]
 pub fn ring_track(callee: EndpointId) -> String {
     format!("rings/{callee}")
@@ -718,12 +720,12 @@ async fn run(inner: Weak<Inner>, side: WeakPublication, node: Node) {
 /// [`CallState::rings`] describes.
 ///
 /// A node in the media relay role reads no side, since its route table is
-/// often a cluster's shared origin, so no peer can ring it.
+/// often a cluster's shared origin, so no peer can ring it. It still drops
+/// the ring tracks of the peers it called.
 async fn admit_sides(node: &Node, inner: &Weak<Inner>) {
-    if node.is_media_relay_role() {
+    let relay = node.is_media_relay_role();
+    if relay {
         debug!("in the media relay role, so no peer can ring this node");
-        node.closed().await;
-        return;
     }
     let mut sessions = node.sessions();
     let mut reads: BTreeMap<EndpointId, SideRead> = BTreeMap::new();
@@ -763,9 +765,11 @@ async fn admit_sides(node: &Node, inner: &Weak<Inner>) {
                 state.release_ring(peer, false);
             }
         }
-        for session in open {
-            if let btree_map::Entry::Vacant(entry) = reads.entry(session.peer()) {
-                entry.insert(SideRead::spawn(node, session, inner));
+        if !relay {
+            for session in open {
+                if let btree_map::Entry::Vacant(entry) = reads.entry(session.peer()) {
+                    entry.insert(SideRead::spawn(node, session, inner));
+                }
             }
         }
         if sessions.updated().await.is_err() {
@@ -882,8 +886,8 @@ async fn admit_side(
 /// A peer that hides its side from this node and shows it again at once
 /// cancels the track as unauthorized, though the side may never leave this
 /// node. So a track cancelled that way opens again, at once the first time
-/// and then less often until a ring comes, and any other failure, such as a
-/// side without the track, ends the rings of this side.
+/// and then less often until it yields a value, and any other failure, such
+/// as a side without the track, ends the rings of this side.
 async fn read_rings(side: &Subscription, me: EndpointId, offer: &impl Fn(Option<u64>)) {
     let mut config = json::snapshot::consumer::Config::default();
     config.max_size = Some(MAX_RING_SIZE);
@@ -918,7 +922,8 @@ async fn read_rings(side: &Subscription, me: EndpointId, offer: &impl Fn(Option<
 ///
 /// Each value has a group of its own, which goes stale as soon as the next
 /// one exists, so moq serves even a reader that asks for the oldest group
-/// only the current ring.
+/// only the current value. The group starts still date the rings, as
+/// [`ring_track`] says.
 fn ring_writer(
     broadcast: &broadcast::Producer,
     callee: EndpointId,
