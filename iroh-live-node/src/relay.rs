@@ -432,7 +432,7 @@ pub(crate) fn attach(node: &Node, config: MediaRelayConfig) -> Result<MediaRelay
     let link = register(
         shared,
         LinkEntry {
-            role: LinkState::Relay {
+            state: LinkState::Relay {
                 mode: config.mode,
                 trusted: trusted.clone(),
                 excluded,

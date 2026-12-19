@@ -170,7 +170,7 @@ impl Drop for PublicationEntry {
 #[derive(derive_more::Debug)]
 pub(crate) struct LinkEntry {
     /// The kind of link, with the state only that kind has.
-    pub(crate) role: LinkState,
+    pub(crate) state: LinkState,
     /// The moq node id that tags this link's routes in the route table.
     pub(crate) hop: NodeId,
     /// The link's sessions' grant, which moq enforces on them.
@@ -217,7 +217,7 @@ pub(crate) enum LinkState {
 impl LinkEntry {
     /// Returns the kind of link this is.
     pub(crate) fn kind(&self) -> LinkKind {
-        match self.role {
+        match self.state {
             LinkState::Direct { .. } => LinkKind::Direct,
             LinkState::Relay { .. } => LinkKind::Relay,
         }
@@ -225,7 +225,7 @@ impl LinkEntry {
 
     /// Returns the peer of a direct link, or `None` for a media relay.
     pub(crate) fn peer(&self) -> Option<&EndpointId> {
-        match &self.role {
+        match &self.state {
             LinkState::Direct { peer, .. } => Some(peer),
             LinkState::Relay { .. } => None,
         }
@@ -233,7 +233,7 @@ impl LinkEntry {
 
     /// Returns what the policy decided for a direct link's session.
     fn authorized(&self) -> Option<&Authorized> {
-        match &self.role {
+        match &self.state {
             LinkState::Direct { authorized, .. } => authorized.as_ref(),
             LinkState::Relay { .. } => None,
         }
@@ -367,7 +367,7 @@ impl State {
     /// `None` is a rejection: the session may do nothing from now on, its claims included.
     pub(crate) fn decided(&mut self, id: LinkId, grant: Option<Grant>) {
         if let Some(LinkEntry {
-            role: LinkState::Direct { authorized, .. },
+            state: LinkState::Direct { authorized, .. },
             ..
         }) = self.links.get_mut(&id)
         {
@@ -381,7 +381,7 @@ impl State {
     /// The session has no rights until a new decision applies.
     pub(crate) fn expire(&mut self, id: LinkId) {
         if let Some(LinkEntry {
-            role:
+            state:
                 LinkState::Direct {
                     authorized: Some(authorized),
                     ..
@@ -595,7 +595,7 @@ impl State {
     /// is not trusted for. One the node publishes to sees the `Granted`
     /// publications and those of the peer groups it is trusted under.
     pub(crate) fn link_grant(&self, link: &LinkEntry) -> auth::Grant {
-        match &link.role {
+        match &link.state {
             // TODO(upstream): a moq grant that carried excluded prefixes
             // could keep groups' peer areas and this node's own paths out of
             // what a relay may announce here.
@@ -806,7 +806,7 @@ impl State {
         let Some(link) = self.links.get(&id) else {
             return false;
         };
-        match &link.role {
+        match &link.state {
             LinkState::Direct { .. } => self.session_grant(id).allows_publish(path.as_str()),
             LinkState::Relay {
                 mode,
@@ -836,7 +836,7 @@ impl State {
     /// Reports whether a relay link may serve `path` to a read that may take `relays`, connected or not.
     pub(crate) fn has_relays_for(&self, path: &Path, relays: Relays) -> bool {
         self.links.iter().any(|(id, link)| {
-            matches!(link.role, LinkState::Relay { .. }) && self.may_serve(*id, path, relays)
+            matches!(link.state, LinkState::Relay { .. }) && self.may_serve(*id, path, relays)
         })
     }
 
@@ -848,7 +848,7 @@ impl State {
     ) -> Vec<(LinkId, moq_net::Session)> {
         self.links
             .iter()
-            .filter_map(|(id, link)| match &link.role {
+            .filter_map(|(id, link)| match &link.state {
                 LinkState::Relay {
                     session: Some(session),
                     ..
@@ -861,7 +861,7 @@ impl State {
     /// Sets or clears the session of relay link `id`, and wakes the readers of [`watch_links`](Self::watch_links).
     pub(crate) fn set_relay_session(&mut self, id: LinkId, up: Option<moq_net::Session>) {
         if let Some(LinkEntry {
-            role: LinkState::Relay { session, .. },
+            state: LinkState::Relay { session, .. },
             ..
         }) = self.links.get_mut(&id)
         {
@@ -974,10 +974,10 @@ mod tests {
         Grant::publish_under(own)
     }
 
-    /// Returns a link entry for `role`, with a hop of its own.
-    fn link(role: LinkState) -> LinkEntry {
+    /// Returns a link entry for `state`, with a hop of its own.
+    fn link(state: LinkState) -> LinkEntry {
         LinkEntry {
-            role,
+            state,
             hop: node_id(&SecretKey::generate().public()),
             auth: auth::Handle::new(),
             latest_sample: LatestSample::default(),
@@ -1011,7 +1011,7 @@ mod tests {
         let mut link = direct_with(peer, grant);
         if let LinkState::Direct {
             media_relay_role, ..
-        } = &mut link.role
+        } = &mut link.state
         {
             *media_relay_role = true;
         }
