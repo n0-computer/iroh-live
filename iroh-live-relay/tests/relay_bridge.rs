@@ -344,6 +344,15 @@ async fn session_closed(node: &iroh_live::Node, peer: iroh::EndpointId, what: &s
     .unwrap_or_else(|_| panic!("{what}"));
 }
 
+/// Returns `node`'s sessions with `peer`.
+fn sessions_with(node: &iroh_live::Node, peer: iroh::EndpointId) -> Vec<iroh_live::Session> {
+    let sessions = node.sessions().get();
+    sessions
+        .into_iter()
+        .filter(|session| session.peer() == peer)
+        .collect()
+}
+
 /// Returns the cluster as a session that named the ticket `name` reads it.
 fn pulled(cluster: &Cluster, name: &str) -> Cluster {
     let ticket = name.parse().expect("a ticket");
@@ -1330,17 +1339,8 @@ async fn a_publisher_session_outlives_all_but_its_last_pull() {
             "{name} was never mirrored"
         );
     }
-    let pull_sessions = || {
-        publisher
-            .node
-            .sessions()
-            .get()
-            .iter()
-            .filter(|session| session.peer() == pull_id)
-            .count()
-    };
     assert_eq!(
-        pull_sessions(),
+        sessions_with(&publisher.node, pull_id).len(),
         1,
         "two pulls of one publisher, two sessions"
     );
@@ -1358,7 +1358,7 @@ async fn a_publisher_session_outlives_all_but_its_last_pull() {
     .expect("the second pull's mirror");
     first_frame(&mirrored, "catalog.json").await;
     assert_eq!(
-        pull_sessions(),
+        sessions_with(&publisher.node, pull_id).len(),
         1,
         "retiring one pull closed the session the other reads"
     );
@@ -1435,16 +1435,7 @@ async fn a_pull_resolves_again_over_its_session_and_keeps_other_broadcasts_out()
         "the first announcement",
     )
     .await;
-    let pull_sessions = || {
-        publisher
-            .node
-            .sessions()
-            .get()
-            .into_iter()
-            .filter(|session| session.peer() == pull_id)
-            .collect::<Vec<_>>()
-    };
-    let session = pull_sessions();
+    let session = sessions_with(&publisher.node, pull_id);
     assert_eq!(session.len(), 1, "one pull, {} sessions", session.len());
 
     // The broadcast ends, which ends the read and releases its claim.
@@ -1476,7 +1467,7 @@ async fn a_pull_resolves_again_over_its_session_and_keeps_other_broadcasts_out()
     .expect("the pull's mirror");
     first_frame(&mirrored, "catalog.json").await;
     assert_eq!(
-        pull_sessions(),
+        sessions_with(&publisher.node, pull_id),
         session,
         "resolving again replaced the session with the publisher"
     );
