@@ -297,11 +297,11 @@ impl NodeConfig {
     /// grant. The defaults allow 1,024 announcements with 256 KiB of path
     /// bytes, 4,096 tracks, and 64 MiB in the newest groups of the tracks the
     /// node reads, or 256 MiB in the
-    /// [media relay role](Self::with_media_relay_role), far below moq's,
-    /// which suit a relay mesh. Raise them for a peer that announces many
+    /// [media relay role](Self::with_media_relay_role). The announcement and
+    /// track bounds sit far below moq's, which suit a relay mesh. Raise them for a peer that announces many
     /// broadcasts into this node, such as an aggregator. A peer past the
     /// announcement bounds loses the session. Media relay links keep moq's
-    /// defaults.
+    /// defaults, which hold the newest groups to 256 MiB.
     #[must_use]
     pub fn with_session_limits(mut self, limits: moq_net::session::Limits) -> Self {
         self.session_limits = Some(limits);

@@ -56,7 +56,7 @@ dependency on `moq-mux` at the same git rev as iroh-live's (see
 [Install](../getting-started/install.md#use-the-library)):
 
 ```toml
-moq-mux = { git = "https://github.com/moq-dev/moq", rev = "333b92575f" }
+moq-mux = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c" }
 ```
 
 ```rust,no_run

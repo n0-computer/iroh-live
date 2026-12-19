@@ -277,9 +277,9 @@ fewer streams, which matters most to a media relay with many subscribers.
 the source and broadcast timestamps, the sample count and format, when the
 frame entered its source and when it reached the encoder, and the packets
 and bytes its encoding published. It covers every raw PCM source. A
-microphone yields none until moq-audio's capture publication reports what it
-encoded, and its `AudioEncodeStats` counts come from a second reader of the
-capture, which counts buffers read while unmuted. The audio task
+microphone yields none, since moq-audio's capture publication encodes it out
+of the audio task's sight, and its `AudioEncodeStats` copy the publication's
+own counts of packets published and samples lost. The audio task
 times a frame only while a stream exists, and a stream that falls behind
 loses the oldest timings instead of holding up the audio.
 

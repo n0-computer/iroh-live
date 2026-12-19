@@ -41,17 +41,17 @@ noq = { version = "1.7.0", default-features = false }
 noq-proto = { version = "1.7.0", default-features = false }
 iroh-tickets = "1.0.0"
 iroh-smol-kv = { version = "0.5.0", default-features = false }
-hang = { git = "https://github.com/moq-dev/moq", rev = "333b92575f" }
-moq-net = { git = "https://github.com/moq-dev/moq", rev = "333b92575f", features = ["async"] }
-moq-mux = { git = "https://github.com/moq-dev/moq", rev = "333b92575f" }
-moq-json = { git = "https://github.com/moq-dev/moq", rev = "333b92575f", features = ["async"] }
-moq-audio = { git = "https://github.com/moq-dev/moq", rev = "333b92575f", default-features = false }
-moq-video = { git = "https://github.com/moq-dev/moq", rev = "333b92575f", default-features = false }
-moq-auth = { git = "https://github.com/moq-dev/moq", rev = "333b92575f", default-features = false }
-moq-relay = { git = "https://github.com/moq-dev/moq", rev = "333b92575f", default-features = false }
-moq-tokio = { git = "https://github.com/moq-dev/moq", rev = "333b92575f", default-features = false }
+hang = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c" }
+moq-net = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c", features = ["async"] }
+moq-mux = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c" }
+moq-json = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c", features = ["async"] }
+moq-audio = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c", default-features = false }
+moq-video = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c", default-features = false }
+moq-auth = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c", default-features = false }
+moq-relay = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c", default-features = false }
+moq-tokio = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c", default-features = false }
 # moq-net's poll primitives (`Waiter`, `Bridge`, `wait`), no longer re-exported.
-kio = { git = "https://github.com/moq-dev/moq", rev = "333b92575f" }
+kio = { git = "https://github.com/moq-dev/moq", rev = "5fcbf6b37c" }
 # rcan's delegation format version 2. Its crate version is still 0.4.1, the
 # number of the version-1 release on crates.io, so bump the rev, not the version.
 rcan = { git = "https://github.com/n0-computer/rcan", rev = "302152f3d3bb2d22a2975951c24fb52c81f4f414" }

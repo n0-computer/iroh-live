@@ -150,10 +150,10 @@ impl FrameSizes {
 pub struct AudioEncodeStats {
     /// The codec, such as `opus`.
     pub codec: Option<String>,
-    /// PCM frames written to the encoder, or a microphone's capture buffers read while unmuted.
+    /// PCM frames written to the encoder, or the packets a microphone's encoder published.
     pub frames: u64,
-    /// PCM frames lost because the broadcast fell behind its source, or a microphone's buffers
-    /// that followed lost samples.
+    /// PCM frames lost because the broadcast fell behind its source, or the interleaved samples
+    /// a microphone lost before encoding.
     pub dropped: u64,
 }
 
