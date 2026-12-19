@@ -271,12 +271,8 @@ fn write(
 }
 
 /// Returns the packets and payload bytes the catalog counted on `track` so far.
-// TODO(upstream): `stats()` builds a map of every rendition for the one entry
-// read here. A per-track accessor, or counts from `encode::Producer::write`,
-// would avoid that.
 fn sent(job: &Job, track: &str) -> (u64, u64) {
-    let stats = job.catalog.stats();
-    let sent = stats.get(track);
+    let sent = job.catalog.sent(track);
     // The catalog keys its stats by rendition ID, which is the track name for audio.
     debug_assert!(sent.is_some(), "no catalog stats for audio track {track}");
     sent.map_or((0, 0), |sent| (sent.frames, sent.bytes))
@@ -347,10 +343,6 @@ async fn publish_capture(
 ) -> Result<(), Error> {
     let rate = capture.input().sample_rate;
     let track = encoding.track_name();
-    // TODO(upstream): moq-audio's capture publication reports nothing it encoded, so a second
-    // reader counts the buffers. A `Publication::stats` there would replace it and add timings.
-    let mut tap = capture.clone();
-    let mut tapping = true;
     let mut options = moq_audio::encode::Capture::new(capture);
     options.encode = encoding.options(track.clone());
     // Encodes from the start, as the slot reports, rather than once a subscriber arrives.
@@ -364,26 +356,40 @@ async fn publish_capture(
     info!(track = %publication.track_name(), rate, "publishing microphone");
     let run = driver.run();
     tokio::pin!(run);
-    loop {
+    let mut refresh = tokio::time::interval(CAPTURE_STATS_INTERVAL);
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let result = loop {
         tokio::select! {
             biased;
-            // Dropping the driver drops the track unfinished: moq-audio has no
-            // other way to stop a capture publication.
-            () = stop.cancelled() => return Ok(()),
+            () = stop.cancelled() => {
+                // Ends the track cleanly, so subscribers read its end rather than an error.
+                publication.finish();
+                break (&mut run).await;
+            }
             Ok(()) = mute.changed() => publication.set_muted(*mute.borrow_and_update()),
-            result = &mut run => return result.map_err(capture_error),
-            buffer = tap.read(), if tapping => match buffer {
-                // By read time, so a buffer at a mute's edge may count where moq-audio skips it.
-                Ok(buffer) if !publication.muted() => stats.update(|stats| {
-                    stats.frames += 1;
-                    stats.dropped += u64::from(buffer.gap);
-                }),
-                Ok(_) => {}
-                // The driver reports the failure.
-                Err(_) => tapping = false,
-            },
+            result = &mut run => break result,
+            _ = refresh.tick() => copy_capture_stats(stats, &publication),
         }
-    }
+    };
+    copy_capture_stats(stats, &publication);
+    result.map_err(capture_error)
+}
+
+/// How often a microphone's [`AudioEncodeStats`] copy what its capture publication counted.
+#[cfg(feature = "capture")]
+const CAPTURE_STATS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Copies what a capture publication counted into the slot's audio stats.
+#[cfg(feature = "capture")]
+fn copy_capture_stats(
+    stats: &SharedCell<AudioEncodeStats>,
+    publication: &moq_audio::encode::Publication,
+) {
+    let counted = publication.stats();
+    stats.update(|stats| {
+        stats.frames = counted.frames;
+        stats.dropped = counted.dropped_samples;
+    });
 }
 
 /// Returns a capture publication's failure as a device or an encoder error.
