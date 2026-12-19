@@ -129,7 +129,7 @@ pub(crate) async fn dial_session(
     })
 }
 
-/// Returns the default bounds on what one peer session may make this node hold.
+/// Returns the default bounds on what one peer session may make a node hold.
 ///
 /// [`NodeConfig::with_session_limits`](crate::NodeConfig::with_session_limits)
 /// replaces them. moq holds a slot for every path a peer announces, inside
@@ -141,10 +141,13 @@ pub(crate) async fn dial_session(
 /// 4,096 tracks a dozen tracks for each of a few hundred broadcasts. A peer
 /// past the announcement bounds loses the session. moq keeps the newest
 /// group of every track it reads, past any cache bound, so 64 MiB bound them
-/// together: a group of a few seconds of high-bitrate video takes a few MiB,
-/// and past the bound the session drops its own live edges, the lowest
-/// priority first. Media relay links keep moq's defaults, since they carry
-/// many publishers.
+/// together: a group of a few seconds of high-bitrate video takes a few MiB.
+/// Past the bound the session first drops the frames every reader has read,
+/// so a reader that joins mid-group starts at the next group, and only then
+/// whole groups, the lowest priority first. A node in the media relay role
+/// passes its groups on to peers that join at any time, so it keeps 256 MiB,
+/// the bound moq-relay puts on a client that publishes into it. Media relay
+/// links keep moq's defaults, since they carry many publishers.
 ///
 /// The bounds hold per session, for every peer whatever its grant, so a
 /// trusted peer with a wide grant hits them too.
@@ -152,12 +155,16 @@ pub(crate) async fn dial_session(
 /// caps how many sessions peers may open. moq applies the byte bound only on
 /// moq-lite-07, the one version the iroh transport speaks; a transport on
 /// another version would keep the count bound alone.
-pub(crate) fn peer_limits() -> moq_net::session::Limits {
+pub(crate) fn peer_limits(media_relay_role: bool) -> moq_net::session::Limits {
     let mut limits = moq_net::session::Limits::default();
     limits.announces = 1_024;
     limits.announce_bytes = 256 << 10;
     limits.tracks = 4_096;
-    limits.live_edges = Some(64 << 20);
+    limits.live_edges = Some(if media_relay_role {
+        256 << 20
+    } else {
+        64 << 20
+    });
     limits
 }
 

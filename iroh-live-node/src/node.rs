@@ -71,7 +71,7 @@ pub struct NodeConfig {
     /// How many sessions the node accepts at once from one peer, set by [`with_max_sessions_per_peer`](Self::with_max_sessions_per_peer).
     max_sessions_per_peer: usize,
     /// What each peer session may make the node hold, set by [`with_session_limits`](Self::with_session_limits).
-    session_limits: moq_net::session::Limits,
+    session_limits: Option<moq_net::session::Limits>,
 }
 
 impl Default for NodeConfig {
@@ -85,7 +85,7 @@ impl Default for NodeConfig {
             media_relay_role: false,
             max_sessions: MAX_SESSIONS,
             max_sessions_per_peer: MAX_SESSIONS_PER_PEER,
-            session_limits: handshake::peer_limits(),
+            session_limits: None,
         }
     }
 }
@@ -317,13 +317,15 @@ impl NodeConfig {
     /// They apply to every direct session, dialed or accepted, whatever its
     /// grant. The defaults allow 1,024 announcements with 256 KiB of path
     /// bytes, 4,096 tracks, and 64 MiB in the newest groups of the tracks the
-    /// node reads, far below moq's, which suit a relay mesh.
-    /// Raise them for a peer that announces many broadcasts into this node,
-    /// such as an aggregator. A peer past the announcement bounds loses the
-    /// session. Media relay links keep moq's defaults.
+    /// node reads, or 256 MiB in the
+    /// [media relay role](Self::with_media_relay_role), far below moq's,
+    /// which suit a relay mesh. Raise them for a peer that announces many
+    /// broadcasts into this node, such as an aggregator. A peer past the
+    /// announcement bounds loses the session. Media relay links keep moq's
+    /// defaults.
     #[must_use]
     pub fn with_session_limits(mut self, limits: moq_net::session::Limits) -> Self {
-        self.session_limits = limits;
+        self.session_limits = Some(limits);
         self
     }
 }
@@ -454,7 +456,9 @@ impl Node {
             decide_timeout: config.decide_timeout,
             media_relay_role: config.media_relay_role,
             slots: SessionSlots::new(config.max_sessions, config.max_sessions_per_peer),
-            session_limits: config.session_limits,
+            session_limits: config
+                .session_limits
+                .unwrap_or_else(|| handshake::peer_limits(config.media_relay_role)),
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
             areas: config.peer_areas.clone(),
