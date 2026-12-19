@@ -2,15 +2,12 @@
 //!
 //! The sides are bare broadcast producers, so no codec or device is involved.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
     Audience, Grant, MediaRelayConfig, NodeConfig, PeerArea, Publication, ValueWriter, Via,
-    calls::{CALL, Call, CallService, Error, HangUpReason, RINGS},
+    calls::{CALL, Call, CallService, Error, HangUpReason, ring_track},
     policy::{Open, Policy},
 };
 use iroh_live_node::test_util::{TestNode, eventually, routed, session_with, step};
@@ -351,7 +348,7 @@ async fn an_unanswered_call_fails_when_the_session_ends_despite_a_media_relay() 
     a.shutdown().await;
 }
 
-/// A peer that places a call with raw node calls: its side at `call`, listing the callee in `rings`.
+/// A peer that places a call with raw node calls: its side at `call`, with a ring in the callee's track.
 #[tokio::test]
 #[traced_test]
 async fn calls_interoperate_with_a_raw_path_caller() {
@@ -363,14 +360,12 @@ async fn calls_interoperate_with_a_raw_path_caller() {
     step("dial", raw.connect(b.node.endpoint().addr()))
         .await
         .expect("dial b");
-    let side: Publication<ValueWriter<BTreeMap<EndpointId, u64>>> = raw
+    let side: Publication<ValueWriter<u64>> = raw
         .publish(CALL)
         .audience(Audience::peers([b.id()]))
-        .build_value(RINGS)
+        .build_value(&ring_track(b.id()))
         .expect("publish the raw side");
-    side.broadcast()
-        .update(&BTreeMap::from([(b.id(), 7)]))
-        .expect("ring b");
+    side.broadcast().update(&7).expect("ring b");
 
     rings(&b.calls, raw.id(), true).await;
     let call = step("answer", b.calls.answer(raw.id()))

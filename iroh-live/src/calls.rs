@@ -3,11 +3,11 @@
 //! Each node publishes one broadcast with its side of every call, such as its
 //! camera and microphone. [`CallService`] publishes it as [`CALL`] at the
 //! node's spot in its home area, `live/<its id>/call` by default, hidden from
-//! every peer. To *ring* a peer, the node shows the side to that peer, lists
-//! the peer in the side's [`RINGS`] track, and dials it. The peer answers by
-//! ringing back and subscribing to the caller's side, and the caller
-//! subscribes to the answerer's side in turn. Two peers that call each other
-//! at the same moment end up with one [`Call`] on each side.
+//! every peer. To *ring* a peer, the node shows the side to that peer, sets
+//! the peer's ring in the side's track for it ([`ring_track`]), and dials it.
+//! The peer answers by ringing back and subscribing to the caller's side, and
+//! the caller subscribes to the answerer's side in turn. Two peers that call
+//! each other at the same moment end up with one [`Call`] on each side.
 //!
 //! While the service runs, it reads the side of each peer that holds a
 //! session with the node, over that session only. The read is what lets the
@@ -15,8 +15,8 @@
 //! media relay cannot ring the node for anyone. Both nodes have to use the
 //! same home area, since each looks for the other's side in its own.
 //!
-//! Each ring has its own epoch in [`RINGS`], so a peer that hangs up and calls
-//! again at once rings again, while the ring this node hung up on does not.
+//! Each ring has its own epoch, so a peer that hangs up and calls again at
+//! once rings again, while the ring this node hung up on does not.
 //!
 //! ```no_run
 //! use iroh_live::{Node, calls::CallService};
@@ -54,12 +54,13 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, BroadcastTicket, Grant, Node, Publication, Session, Subscription, ValueWriter, Via,
-    WeakPublication, json,
+    Audience, BroadcastTicket, Grant, Node, Publication, Session, Subscription, ValueError,
+    ValueWriter, Via, WeakPublication, json,
 };
 use moq_net::{
-    Path, Prefix, Prefixes, StreamError, broadcast,
+    Path, Prefix, Prefixes, StreamError, Timescale, broadcast,
     origin::{self, RouteKind},
+    track,
 };
 use n0_error::{e, stack_error};
 use n0_future::task::AbortOnDropHandle;
@@ -71,16 +72,19 @@ use tracing::{debug, info, warn};
 /// The broadcast name of a call side, as `irl call` and the Android demo use it.
 pub const CALL: &str = "call";
 
-/// The track in a call side that lists the peers its node rings.
+/// Returns the name of the track in a call side that holds its node's ring for `callee`.
 ///
-/// It holds the latest value as JSON: a map from each rung peer's endpoint
-/// id to the epoch of the ring, a number that is new for every ring. A peer
-/// rings only while its side lists this node, so a side without the track
-/// never rings.
-pub const RINGS: &str = "rings";
-
-/// What [`RINGS`] holds.
-type Rings = BTreeMap<EndpointId, u64>;
+/// The name is `rings/<callee id>`. The track holds the latest value as
+/// JSON: the epoch of the ring, a number that is new for every ring, while
+/// the node rings `callee`, and `null` otherwise. A peer rings only while its
+/// side's track for this node holds a number, so a side without one never
+/// rings. Each callee reads only its own track, which no listing names, so a
+/// peer learns of no other ring and can only probe for an id it already
+/// knows.
+#[must_use]
+pub fn ring_track(callee: EndpointId) -> String {
+    format!("rings/{callee}")
+}
 
 /// The epoch of the next ring of any service in the process, so no two rings share one.
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -134,14 +138,19 @@ pub enum Error {
 struct CallState {
     /// Who this node's side is offered to.
     audience: BTreeSet<EndpointId>,
-    /// Calls being placed, each with the epoch of its ring, which [`RINGS`] lists.
-    pending: Rings,
+    /// Calls being placed, each with the epoch of its ring.
+    pending: BTreeMap<EndpointId, u64>,
+    /// The ring track of each peer this node rang, which holds the peer's epoch while it is pending.
+    ///
+    /// Kept while the service lives, since moq forbids recreating a track
+    /// name, so a callee's read of its track never loses it.
+    rings: BTreeMap<EndpointId, ValueWriter<Option<u64>>>,
     /// Calls in progress.
     active: BTreeSet<EndpointId>,
     /// The epoch that each peer's side lists for this node, with the session the side is read over.
     offers: BTreeMap<EndpointId, (usize, Option<u64>)>,
     /// The epoch of each peer's ring that this node hung up on, which rings no more.
-    ended: Rings,
+    ended: BTreeMap<EndpointId, u64>,
     /// Dials started by ringing a peer.
     dialing: BTreeMap<EndpointId, AbortOnDropHandle<()>>,
 }
@@ -181,8 +190,8 @@ struct Inner {
     ///
     /// Owns a clone of the side's [`Publication`], which keeps it published.
     offer_side: Box<dyn Fn(BTreeSet<EndpointId>) + Send + Sync>,
-    /// The side's [`RINGS`] track.
-    rings: ValueWriter<Rings>,
+    /// The side's broadcast, to add a ring track to.
+    broadcast: broadcast::Producer,
     /// The peers that ring, as [`CallState::ringing`] derives them.
     ringing: Watchable<BTreeSet<EndpointId>>,
     /// Cancelled once the service ends.
@@ -193,12 +202,8 @@ struct Inner {
 }
 
 impl Inner {
-    /// Publishes what `state` derives: the rings of this node, and the peers that ring it.
+    /// Publishes the peers that ring this node, as `state` derives them.
     fn sync(&self, state: &CallState) {
-        // Fails once the side closed, when no peer can read the track anyway.
-        if let Err(err) = self.rings.update(&state.pending) {
-            debug!(error = %err, "could not update the rings");
-        }
         let now = state.ringing();
         let before = self.ringing.get();
         if now == before {
@@ -246,6 +251,17 @@ impl Inner {
         self.state.lock().expect("poisoned")
     }
 
+    /// Writes `peer`'s ring to its track, after its call began, connected or ended.
+    fn write_ring(&self, state: &CallState, peer: EndpointId) {
+        let Some(track) = state.rings.get(&peer) else {
+            return;
+        };
+        // Fails once the side closed, when no peer can read the track anyway.
+        if let Err(err) = track.update(&state.pending.get(&peer).copied()) {
+            debug!(peer = %peer.fmt_short(), error = %err, "could not write the ring");
+        }
+    }
+
     /// Takes `peer` out of the audience and the call bookkeeping, as a hang-up does.
     ///
     /// Takes `state` so the audience changes under the state lock.
@@ -254,6 +270,7 @@ impl Inner {
             (self.offer_side)(state.audience.clone());
         }
         state.pending.remove(&peer);
+        self.write_ring(state, peer);
         state.dialing.remove(&peer);
     }
 }
@@ -282,7 +299,7 @@ impl Inner {
 #[debug("CallService({})", inner.node.id().fmt_short())]
 pub struct CallService<B> {
     inner: Arc<Inner>,
-    side: Publication<(ValueWriter<Rings>, B)>,
+    side: Publication<(broadcast::Producer, B)>,
 }
 
 impl<B> Clone for CallService<B> {
@@ -326,9 +343,7 @@ impl<B> CallService<B> {
             .publish(CALL)
             .audience(Audience::peers([]))
             .build_with(|broadcast| {
-                let rings = ValueWriter::new(broadcast, RINGS)?;
-                let body = B::try_from(broadcast.clone())?;
-                Ok::<_, Box<dyn std::error::Error + Send + Sync>>((rings, body))
+                Ok::<_, B::Error>((broadcast.clone(), B::try_from(broadcast.clone())?))
             })?;
         let offered = side.clone();
         let offer_side = move |peers| {
@@ -339,7 +354,7 @@ impl<B> CallService<B> {
         let inner = Arc::new(Inner {
             node: node.clone(),
             offer_side: Box::new(offer_side),
-            rings: side.broadcast().0.clone(),
+            broadcast: side.broadcast().0.clone(),
             ringing: Watchable::new(BTreeSet::new()),
             closed: CancellationToken::new(),
             state: Mutex::new(CallState::default()),
@@ -427,7 +442,7 @@ impl<B> CallService<B> {
 
     /// Returns the peers that ring this node now, as they change.
     ///
-    /// A peer rings while its side lists this node in [`RINGS`], it is in no
+    /// A peer rings while its side holds a ring for this node, it is in no
     /// call with this node, and this node did not hang up on that ring. A
     /// peer leaves the set when it stops ringing, and when this node answers
     /// or calls it. [`Call::ended`] reports how a call in progress ends.
@@ -488,6 +503,17 @@ impl<B> CallService<B> {
         state
             .pending
             .insert(peer, NEXT_EPOCH.fetch_add(1, Ordering::Relaxed));
+        if let btree_map::Entry::Vacant(entry) = state.rings.entry(peer) {
+            match ring_writer(&self.inner.broadcast, peer) {
+                Ok(track) => {
+                    entry.insert(track);
+                }
+                Err(err) => {
+                    warn!(peer = %peer.fmt_short(), error = %err, "could not add the ring track")
+                }
+            }
+        }
+        self.inner.write_ring(&state, peer);
         self.inner.sync(&state);
         Ok(Pending {
             inner: self.inner.clone(),
@@ -530,6 +556,7 @@ impl<B> CallService<B> {
             return Err(e!(Error::Closed));
         }
         state.pending.remove(&peer);
+        self.inner.write_ring(&state, peer);
         state.active.insert(peer);
         self.inner.sync(&state);
         pending.connected = true;
@@ -806,24 +833,24 @@ async fn admit_side(
     }
 }
 
-/// Reports the epoch that `side` lists for `me` in its [`RINGS`] track, until the track fails.
+/// Reports the epoch that `side` holds for `me` in its [`ring_track`], until the track fails.
 ///
 /// A peer that hides its side from this node and shows it again at once
 /// cancels the track as unauthorized, though the side may never leave this
 /// node. So a track cancelled that way opens again, and any other failure,
 /// such as a side without the track, ends the rings of this side.
 async fn read_rings(side: &Subscription, me: EndpointId, offer: &impl Fn(Option<u64>)) {
-    while let Ok(mut rings) = side.value_track::<Rings>(RINGS) {
+    while let Ok(mut ring) = side.value_track::<Option<u64>>(&ring_track(me)) {
         let err = loop {
-            match rings.latest().await {
-                Ok(Some(rings)) => offer(rings.value.get(&me).copied()),
+            match ring.latest().await {
+                Ok(Some(ring)) => offer(ring.value),
                 Ok(None) => break None,
                 Err(err) => break Some(err),
             }
         };
         offer(None);
         let Some(err) = err else { break };
-        debug!(path = %side.path(), error = %err, "the rings track failed");
+        debug!(path = %side.path(), error = %err, "the ring track failed");
         if !matches!(
             err.json(),
             json::Error::Net(moq_net::Error::Stream(StreamError::Unauthorized))
@@ -832,6 +859,18 @@ async fn read_rings(side: &Subscription, me: EndpointId, offer: &impl Fn(Option<
         }
     }
     std::future::pending().await
+}
+
+/// Adds the ring track for `callee` to `broadcast`, unlisted, so no other peer finds it.
+fn ring_writer(
+    broadcast: &broadcast::Producer,
+    callee: EndpointId,
+) -> Result<ValueWriter<Option<u64>>, ValueError> {
+    let track = broadcast
+        .reserve_unlisted_track(ring_track(callee))
+        .ok_or(moq_net::Error::Duplicate)?
+        .accept(track::Info::default().with_timescale(Timescale::MILLI));
+    ValueWriter::from_track(track, json::snapshot::Config::default())
 }
 
 /// Waits until the route serving `path` ends, or forever without `routes`.
