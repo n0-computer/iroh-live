@@ -234,6 +234,10 @@ pub fn crypto_provider() -> Option<Arc<CryptoProvider>> {
 /// iroh's `tls-*` features and picks its provider by those, not by this
 /// crate's. Use it for an endpoint without iroh relays or address lookups, as in
 /// tests. It sets [`crypto_provider`], or no provider if that returns `None`.
+/// It leaves noq's transport config alone, whose connection receive window is
+/// unbounded, so an endpoint that accepts untrusted peers should use
+/// [`MoqPreset`](crate::MoqPreset) or set
+/// [`Congestion::transport_config`](crate::Congestion::transport_config).
 ///
 /// ```no_run
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
