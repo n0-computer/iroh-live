@@ -77,7 +77,9 @@ const MAX_RESOLVES: u32 = 5;
 pub struct Limits {
     /// The most pulls, dialing, live or lingering, the media relay holds at once.
     ///
-    /// Defaults to 256.
+    /// Defaults to 256. A pull's session with its publisher may keep up to
+    /// 256 MiB of the newest groups it reads, the bound of a node in the
+    /// media relay role, so the default lets pulls hold up to 64 GiB.
     pub total: usize,
     /// The most pulls one client holds at once, over all its sessions.
     ///
