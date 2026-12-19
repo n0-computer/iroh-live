@@ -316,11 +316,11 @@ impl IntoFuture for SubscribeBuilder<'_> {
 /// - Every other read goes over one session at a time, moves only to another
 ///   session its [`Via`] allows, and ends once none of them serves the path.
 ///
-/// A read made under a [peer group](crate::PeerGroup) ends at once when the
-/// group ends or drops the member it reads. A read made before a group
-/// covers its path ends once the group does not list its publisher, which
-/// can happen as the group forms, since it starts with no members. A read
-/// also ends at once when its media relay may no longer serve the path.
+/// A read made or served under a [peer group](crate::PeerGroup) ends at once
+/// when the group ends or drops the member it reads. A read served before a
+/// group covers its path ends once the group does not list its publisher,
+/// which can happen as the group forms, since it starts with no members. A
+/// read also ends at once when its media relay may no longer serve the path.
 /// Stop reading when [`closed`](Self::closed) resolves: moq cannot close a
 /// broadcast read over a session, so a broadcast taken earlier keeps
 /// delivering until it is dropped.
@@ -435,10 +435,10 @@ struct Read {
     mode: Mode,
     /// Whether to dial the publisher once when no session serves the path.
     redial: bool,
-    /// A child of the token of the peer group that covered the path when the read started.
+    /// A child of the token of the peer group that covered the path when the read started or was served.
     ///
     /// Cancelled once that peer group ends, which ends the read at once.
-    /// Never cancelled for a read made where no peer group lived.
+    /// Never cancelled for a read served where no peer group lived.
     group: CancellationToken,
 }
 
@@ -901,8 +901,9 @@ fn end_now(current: &watch::Sender<broadcast::Consumer>, ended: &CancellationTok
 /// A broadcast read over a session stays open when the peer only stops
 /// offering the path, so a route change at the path probes the peer, at most
 /// once per [`REPROBE_PAUSE`]. A change of the links runs [`check_link`],
-/// since moq aborts a direct session's broadcasts when its grant narrows but
-/// nothing aborts a broadcast read over a media relay.
+/// even while a probe waits, since moq aborts a direct session's broadcasts
+/// when its grant narrows but nothing aborts a broadcast read over a media
+/// relay.
 ///
 /// When the serving session stops serving, [`next_session`] looks for
 /// another. However the read ends, [`Subscription::broadcast`] then returns a
@@ -944,7 +945,22 @@ async fn read_pinned(
                     Wake::Probe => {
                         probe = None;
                         probed = Instant::now();
-                        match peer_serves(&serving).await {
+                        // A link change cuts the probe short, so a member who
+                        // leaves meanwhile stops being served at once.
+                        let served = tokio::select! {
+                            served = peer_serves(&serving) => served,
+                            changed = links.changed() => {
+                                wake = match changed {
+                                    Ok(()) => match check_link(&shared, serving_link, &path, &read) {
+                                        Wake::Nothing => Wake::Probe,
+                                        wake => wake,
+                                    },
+                                    Err(_) => Wake::NextSession,
+                                };
+                                continue;
+                            }
+                        };
+                        match served {
                             Ok(Serves::Yes) => {}
                             Ok(Serves::Unlisted) => {
                                 if !std::mem::replace(&mut noted_unlisted, true) {
@@ -1239,11 +1255,12 @@ fn live_route(event: &RouteEvent) -> Option<&moq_net::announce::Announce> {
 ///
 /// Fails with [`Error::NoRoute`] when the peer group the read was made under
 /// ends while the read waits. Before it returns the subscription, it checks
-/// under one lock that the answering link still may serve the path.
+/// under one lock that the answering link still may serve the path, and ties
+/// the read to a peer group that came to cover the path while it waited.
 async fn subscribe(
     node: &Node,
     path: Path,
-    read: Read,
+    mut read: Read,
     claim: Option<PathClaim>,
     session: Option<Session>,
 ) -> Result<Subscription, Error> {
@@ -1261,8 +1278,12 @@ async fn subscribe(
     };
     let stands = {
         let state = shared.state.lock().expect("poisoned");
-        !read.group.is_cancelled()
-            && link.is_none_or(|link| state.may_serve(link, &path, read.mode.relays()))
+        let stands = !read.group.is_cancelled()
+            && link.is_none_or(|link| state.may_serve(link, &path, read.mode.relays()));
+        if stands && let Some((_, entry)) = state.peer_group_at(&path) {
+            read.group = entry.ended.child_token();
+        }
+        stands
     };
     if !stands {
         info!(%path, "the peer group of the path, or the link that serves it, changed as the read resolved");

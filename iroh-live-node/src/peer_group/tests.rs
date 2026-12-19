@@ -86,7 +86,7 @@ async fn a_pending_relay_read_ends_with_its_peer_group() {
     assert!(matches!(result, Err(Error::NoRoute { .. })), "{result:?}");
 }
 
-/// A read that waits as a peer group comes to cover its path keeps waiting, and is then served under the group's rules.
+/// A read that waits as a peer group comes to cover its path keeps waiting, is then served under the group's rules, and ends with the group.
 #[tokio::test]
 #[traced_test]
 async fn a_pending_read_is_served_under_a_peer_group_that_comes_to_cover_its_path() {
@@ -125,6 +125,10 @@ async fn a_pending_read_is_served_under_a_peer_group_that_comes_to_cover_its_pat
     );
     let result = step("the read of the outsider's path fails", outsider_read).await;
     assert!(result.is_err(), "a media relay served a non-member's path");
+    drop(group);
+    tokio::time::timeout(Duration::from_millis(500), read.closed())
+        .await
+        .expect("the read ended with the peer group it was served under");
 }
 
 /// A read served before a peer group forms at its path ends once the group does not list its publisher.
