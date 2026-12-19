@@ -147,7 +147,7 @@ pub(crate) async fn dial_session(
 /// the media relay role passes its groups on to peers that join at any time,
 /// so it keeps 256 MiB, the bound moq-relay puts on a client that publishes
 /// into it. Media relay links keep moq's defaults, since they carry many
-/// publishers.
+/// publishers, and those hold the newest groups to 256 MiB too.
 ///
 /// The bounds hold per session for every peer, whatever its grant, and
 /// [`NodeConfig::with_max_sessions`](crate::NodeConfig::with_max_sessions)

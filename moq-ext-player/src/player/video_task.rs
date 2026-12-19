@@ -616,6 +616,9 @@ fn decode_options(settings: &DecodeSettings) -> moq_video::decode::Options {
     // CPU pixels on demand.
     options.decoder.output = moq_video::Output::Native;
     options.delay = settings.delay;
+    // The player paces frames to its own playout target, so moq-video holds
+    // the requested delay instead of estimating one from arrivals.
+    options.estimate = false;
     // A player wants the live edge. Without this, a rebuilt decoder or one
     // reopened on an earlier rendition decodes the whole cached backlog first.
     options.start = moq_video::decode::Start::Latest;

@@ -353,6 +353,8 @@ async fn publish_capture(
     let mut tapping = true;
     let mut options = moq_audio::encode::Capture::new(capture);
     options.encode = encoding.options(track.clone());
+    // Encodes from the start, as the slot reports, rather than once a subscriber arrives.
+    options.on_demand = false;
     let (publication, driver) =
         moq_audio::encode::publish_capture(job.producer.clone(), job.catalog.clone(), options)
             .map_err(Error::encoder)?;
