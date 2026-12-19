@@ -21,13 +21,14 @@ const QLOG_PREFIX: &str = "iroh-live";
 
 /// The QUIC receive window of a connection under [`Congestion::transport_config`], in bytes.
 ///
-/// It bounds what a peer can make the endpoint buffer across all its streams
-/// before the application reads them, as while a session waits for
-/// admission. noq leaves it unbounded, so its 100 bidirectional and 100
-/// unidirectional streams at 1.25 MB each allowed 250 MB. 16 MiB carries
-/// 1.3 Gbit/s at a 100 ms RTT and 540 Mbit/s at 250 ms, room for ten 4K
-/// streams, and moq-net reads an admitted session's streams as their data
-/// arrives.
+/// It bounds what a peer can make the endpoint buffer across all the streams
+/// of an open connection before the application reads them, as while a
+/// session waits for admission. noq leaves it unbounded, so its 100
+/// bidirectional and 100 unidirectional streams at 1.25 MB each allowed
+/// 250 MB. A connection the endpoint closed keeps its unread data until QUIC
+/// drains it, up to a minute later. Without loss, 16 MiB carries 1.3 Gbit/s
+/// at a 100 ms RTT and 540 Mbit/s at 250 ms, room for ten 4K streams, and
+/// moq-net reads an admitted session's streams as their data arrives.
 const RECEIVE_WINDOW: u32 = 16 << 20;
 
 /// iroh's N0 preset with BBR3 congestion control.

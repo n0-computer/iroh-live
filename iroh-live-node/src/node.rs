@@ -250,8 +250,11 @@ impl NodeConfig {
     /// memory: each session may hold up to its
     /// [session limits](Self::with_session_limits), and its connection up to
     /// 16 MiB of data QUIC received but the node has not read yet, under
-    /// [`MoqPreset`](crate::MoqPreset). A session counts once the policy
-    /// admits it, and one past the cap is refused with
+    /// [`MoqPreset`](crate::MoqPreset). A connection the node closed, such as
+    /// a refused one, keeps that data until QUIC drains it, up to a minute
+    /// later, so what refused peers make the node hold grows with their upload
+    /// rate. A session counts once the policy admits it, and one past the cap
+    /// is refused with
     /// [`SessionError::TooManyRequests`](moq_net::SessionError::TooManyRequests).
     /// Until then it waits in one of 64 places of its own, which make room by
     /// closing the oldest connection that has not sent its SETUP, see

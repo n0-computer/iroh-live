@@ -172,9 +172,11 @@ pub struct Config {
     /// count, not memory: each session may hold up to moq-relay's client
     /// limits, and its connection up to 16 MiB that QUIC received but the
     /// media relay has not read yet, on an endpoint with
-    /// [`MoqPreset`](iroh_live_node::MoqPreset). It leaves out unidentified
-    /// clients, which moq-relay serves without a cap. A session counts once
-    /// the policy admits it, and a cap of zero refuses every session.
+    /// [`MoqPreset`](iroh_live_node::MoqPreset). A connection the media relay
+    /// closed, such as a refused one, keeps that data until QUIC drains it, up
+    /// to a minute later. It leaves out unidentified clients, which moq-relay
+    /// serves without a cap. A session counts once the policy admits it, and a
+    /// cap of zero refuses every session.
     #[arg(skip = 4_096_usize)]
     pub max_iroh_sessions: usize,
 
