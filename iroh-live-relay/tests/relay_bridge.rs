@@ -34,7 +34,7 @@ use moq_ext_access::policy::{
 use moq_net::{SessionError, origin};
 use moq_relay::cluster::Cluster;
 use n0_future::task::AbortOnDropHandle;
-use n0_watcher::{Watchable, Watcher};
+use n0_watcher::Watcher;
 use tempfile::NamedTempFile;
 use tracing::info;
 
@@ -823,7 +823,6 @@ async fn a_relay_gets_public_publications_only() {
     let (endpoint, node) = relay_node().await;
     // The relay's own id in the set: a relay forwards to anyone, so it never
     // sees a `Peers` publication, even one that names it.
-    let members = Watchable::new(BTreeSet::from([relay.iroh_id]));
     let public = node
         .publish_at(live_path(node.id(), "public"))
         .build::<moq_net::broadcast::Producer>()
@@ -831,7 +830,7 @@ async fn a_relay_gets_public_publications_only() {
     let _public = counter(public.broadcast(), 0);
     let peers = node
         .publish_at(live_path(node.id(), "peers"))
-        .audience(Audience::Peers(members.clone()))
+        .audience(Audience::peers([relay.iroh_id]))
         .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _peers = counter(peers.broadcast(), 0);

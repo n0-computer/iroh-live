@@ -134,14 +134,6 @@ pub(crate) struct PublicationEntry {
     pub(crate) audience: ResolvedAudience,
     /// The peer group whose members `audience` holds, for a `PeerGroup` audience.
     pub(crate) peer_group: Option<PeerGroupId>,
-    /// Follows a `Peers` audience's set.
-    pub(crate) peers_task: Option<AbortOnDropHandle<()>>,
-    /// Counts the audiences set so far.
-    ///
-    /// A `peers_task` writes only while it matches the generation it was
-    /// started for, since aborting a task does not stop one that already
-    /// waits on the lock.
-    pub(crate) audience_generation: u64,
     /// Withdraws the publication once its broadcast ends.
     pub(crate) _closed_task: AbortOnDropHandle<()>,
     /// Cancelled when the entry goes, for [`Publication::withdrawn`](crate::Publication::withdrawn).
@@ -575,8 +567,7 @@ impl State {
             // could keep the peer-group roots and this node's own paths out
             // of what a relay may announce here.
             LinkState::Relay { mode, trusted, .. } => {
-                let mut grant =
-                    self.moq_grant(LinkRole::MediaRelayLink, &Grant::everything(), trusted);
+                let mut grant = self.moq_grant(LinkRole::MediaRelay, &Grant::everything(), trusted);
                 if !mode.publishes() {
                     grant.subscribe = Prefixes::new();
                 }
@@ -605,7 +596,7 @@ impl State {
     ) -> auth::Grant {
         let session = self.session_grant_for(peer, admitted(authorized));
         let role = match media_relay_role {
-            true => LinkRole::MediaRelay(peer),
+            true => LinkRole::MediaRelay,
             false => LinkRole::Direct(peer),
         };
         let mut grant = self.moq_grant(role, &session, &Prefixes::new());
@@ -618,21 +609,13 @@ impl State {
     /// Its subscribe half lists the paths of the publications whose audience
     /// includes the link, within `session`. A media relay also gets the
     /// publications of each peer group whose root `trusted` covers, which it
-    /// fans out to the members. Its publish half is `session`'s for a
-    /// session, and everything for a media relay, which is trusted with what
-    /// it forwards.
+    /// fans out to the members. Its publish half is `session`'s.
     fn moq_grant(
         &self,
         role: LinkRole<'_, EndpointId>,
         session: &Grant,
         trusted: &Prefixes,
     ) -> auth::Grant {
-        let publish = match role {
-            LinkRole::Direct(_) | LinkRole::MediaRelay(_) => session.publish.clone(),
-            // A media relay link. A new role needs its own arm here, or it
-            // publishes everything.
-            _ => Prefixes::all(),
-        };
         let subscribe = moq_ext_access::visible_paths(
             self.publications.values().map(|publication| {
                 let peer_group = publication
@@ -655,7 +638,7 @@ impl State {
             role,
         );
         let mut grant = auth::Grant::default();
-        grant.publish = publish;
+        grant.publish = session.publish.clone();
         grant.subscribe = subscribe;
         grant
     }
@@ -1012,8 +995,6 @@ mod tests {
                 publication,
                 audience,
                 peer_group: None,
-                peers_task: None,
-                audience_generation: 0,
                 _closed_task: AbortOnDropHandle::new(tokio::spawn(async {})),
                 withdrawn: CancellationToken::new(),
             }

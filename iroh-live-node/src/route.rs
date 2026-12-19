@@ -658,9 +658,8 @@ impl Subscription {
     /// Returns the link serving the broadcast now, and its latest reading.
     ///
     /// `None` before the table announces a route, for a publication of this
-    /// node, and once the serving link is gone. Also `None` when a media relay
-    /// serves the route and several media relays feed the table, since a media relay's
-    /// route does not say which media relay it came from.
+    /// node, and once the serving link is gone. A route through a media relay
+    /// names the media relay, so this finds its link among several.
     ///
     /// For the iroh connection and its paths, use [`session`](Self::session).
     #[must_use]

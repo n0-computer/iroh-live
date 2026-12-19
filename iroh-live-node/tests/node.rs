@@ -3,7 +3,6 @@
 mod common;
 
 use std::{
-    collections::BTreeSet,
     future::IntoFuture,
     sync::{Arc, Mutex},
     time::Duration,
@@ -13,7 +12,7 @@ use common::{
     Peer, TIMEOUT, announced, ends, eventually, has_session_with, publish, publish_from,
     read_counter, reading, retracted, session_with, stays_pending, step,
 };
-use iroh::endpoint::PathId;
+use iroh::{EndpointId, endpoint::PathId};
 use iroh_live_node::{
     Audience, Congestion, ConnectOpts, Direction, Error, Grant, LinkKind, NodeConfig, Publication,
     Session, Via,
@@ -22,7 +21,7 @@ use iroh_live_node::{
 use moq_net::{Prefix, Prefixes, SessionError, broadcast};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
-use n0_watcher::{Watchable, Watcher};
+use n0_watcher::Watcher;
 
 /// The documented examples work with default configs: a node reads a peer's `path_for`, and its own.
 ///
@@ -334,13 +333,13 @@ async fn a_peers_audience_follows_its_set() {
     let bob = Peer::spawn().await;
     let carol = Peer::spawn().await;
 
-    let members = Watchable::new(BTreeSet::from([bob.id()]));
-    let publication = publish(
-        &alice.node,
-        alice.path("cam"),
-        Audience::Peers(members.clone()),
-    )
-    .expect("publish");
+    let publication =
+        publish(&alice.node, alice.path("cam"), Audience::peers([bob.id()])).expect("publish");
+    let set = |peers: &[EndpointId]| {
+        publication
+            .set_audience(Audience::peers(peers.iter().copied()))
+            .expect("outside any peer group");
+    };
 
     let for_bob = step("bob", bob.node.subscribe(publication.path()))
         .await
@@ -359,7 +358,7 @@ async fn a_peers_audience_follows_its_set() {
     .await;
 
     // Adding her to the set offers it on her open session.
-    members.set(BTreeSet::from([bob.id(), carol.id()])).ok();
+    set(&[bob.id(), carol.id()]);
     let for_carol = step("carol", carol.node.subscribe(publication.path()))
         .await
         .expect("carol after joining the set");
@@ -369,7 +368,7 @@ async fn a_peers_audience_follows_its_set() {
     let path = publication.path().as_str();
     let mut carol_updates = carol.node.route_table().announced();
     announced(&mut carol_updates, path).await;
-    members.set(BTreeSet::from([bob.id()])).ok();
+    set(&[bob.id()]);
     retracted(&mut carol_updates, path).await;
     stays_pending(
         "carol resolved the path after leaving the set",
@@ -382,7 +381,7 @@ async fn a_peers_audience_follows_its_set() {
     // An empty set offers to nobody.
     let mut bob_updates = bob.node.route_table().announced();
     announced(&mut bob_updates, path).await;
-    members.set(BTreeSet::new()).ok();
+    set(&[]);
     retracted(&mut bob_updates, path).await;
 
     alice.shutdown().await;
@@ -398,10 +397,8 @@ async fn offers_show_in_the_route_table() {
     let bob = Peer::spawn().await;
     let carol = Peer::spawn().await;
 
-    let members = Watchable::new(BTreeSet::from([bob.id()]));
     let path = alice.path("cam");
-    let _publication =
-        publish(&alice.node, &path, Audience::Peers(members.clone())).expect("publish");
+    let publication = publish(&alice.node, &path, Audience::peers([bob.id()])).expect("publish");
     let _session = step("bob connects", bob.node.connect(alice.endpoint.addr()))
         .await
         .expect("connect");
@@ -419,7 +416,9 @@ async fn offers_show_in_the_route_table() {
     )
     .await;
 
-    members.set(BTreeSet::new()).ok();
+    publication
+        .set_audience(Audience::peers([]))
+        .expect("outside any peer group");
     retracted(&mut updates, &path).await;
 
     alice.shutdown().await;
@@ -1129,9 +1128,8 @@ async fn a_peers_audience_holds_on_a_dialed_session() {
     let bob = Peer::spawn().await;
     let carol = Peer::spawn().await;
 
-    let members = Watchable::new(BTreeSet::from([bob.id()]));
     let publication =
-        publish(&alice.node, alice.path("cam"), Audience::Peers(members)).expect("publish");
+        publish(&alice.node, alice.path("cam"), Audience::peers([bob.id()])).expect("publish");
     let public = publish(&alice.node, alice.path("public"), Audience::Granted).expect("publish");
     let path = publication.path().as_str();
 
@@ -1244,13 +1242,8 @@ async fn a_changed_audience_retracts_and_grants_live() {
     let bob = Peer::spawn().await;
     let carol = Peer::spawn().await;
 
-    let members = Watchable::new(BTreeSet::from([bob.id()]));
-    let publication = publish(
-        &alice.node,
-        alice.path("cam"),
-        Audience::Peers(members.clone()),
-    )
-    .expect("publish");
+    let publication =
+        publish(&alice.node, alice.path("cam"), Audience::peers([bob.id()])).expect("publish");
     let path = publication.path().as_str();
 
     let for_bob = step("bob subscribes", bob.node.subscribe(publication.path()))
@@ -1264,7 +1257,9 @@ async fn a_changed_audience_retracts_and_grants_live() {
     announced(&mut bob_table, path).await;
 
     // Swap bob for carol.
-    members.set(BTreeSet::from([carol.id()])).ok();
+    publication
+        .set_audience(Audience::peers([carol.id()]))
+        .expect("outside any peer group");
     let err = reset(&mut bob_reading).await;
     assert!(unauthorized(&err), "bob's read ended with {err:#}");
     retracted(&mut bob_table, path).await;

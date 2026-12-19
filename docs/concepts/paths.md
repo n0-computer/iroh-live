@@ -68,8 +68,7 @@ By default every session whose grant covers the path sees the broadcast,
 attached media relays included. `.audience(Audience::peers(peers))` shows it
 to those peers only, and never to a media relay. `group.publish(name)` shows
 it to a peer group's members and places the name under its root.
-`.audience(Audience::Peers(set))` takes a set the
-caller keeps changing, as calls and rooms do.
+`Publication::set_audience` changes the set later, as calls do.
 [Access control](access.md#audience) explains the audiences.
 
 ## The handle

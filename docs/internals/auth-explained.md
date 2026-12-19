@@ -102,8 +102,8 @@ The publish builder's `.audience(..)` takes one of three audiences:
 pub enum Audience<P: PeerId> {
     /// Every session whose grant covers the path, media relays included.
     Granted,
-    /// These peers, as the set changes. Never offered to media relays.
-    Peers(n0_watcher::Watchable<BTreeSet<P>>),
+    /// These peers. Never offered to media relays.
+    Peers(BTreeSet<P>),
     /// The members of a peer group, as the node's registry holds them.
     PeerGroup(PeerGroupId),
 }
@@ -114,8 +114,8 @@ prefixes cover the path sees the publication. That includes the media relays the
 node is attached to.
 
 `Peers` names a set of endpoint ids. Only sessions with those peers see the
-publication, and only if their grant also covers the path. The set is a
-`Watchable`, so the publisher can change it later through a clone. A `Peers`
+publication, and only if their grant also covers the path. The publisher
+changes the set with `Publication::set_audience`. A `Peers`
 publication never goes to a media relay, even if the media relay's id is in the set.
 `PeerGroup`, from `PeerGroup::publish`, works like `Peers` over the peer
 group's member list, and goes to a media relay only if it is attached as
@@ -130,7 +130,7 @@ the `Peers` set of its members:
 match (audience, role) {
     (ResolvedAudience::Granted, _) => true,
     (ResolvedAudience::Peers(peers), LinkRole::Direct(peer)) => peers.contains(*peer),
-    (ResolvedAudience::Peers(_), LinkRole::MediaRelayLink | LinkRole::MediaRelay(_)) => false,
+    (ResolvedAudience::Peers(_), LinkRole::MediaRelay) => false,
 }
 ```
 
@@ -488,21 +488,18 @@ else in the libraries publishes with `Granted`, the default of
 the peer to the set and dials it if no session exists:
 
 ```rust,ignore
-let audience = Watchable::new(BTreeSet::new());
 let publication = node
     .publish(CALL)
-    .audience(Audience::Peers(audience.clone()))
+    .audience(Audience::peers([]))
     .build_with(fill)?;
 
-// ring:
-let mut set = audience.get();
-if set.insert(peer) {
-    audience.set(set).ok();
+// ring, under the call service's lock:
+if state.audience.insert(peer) {
+    publication.set_audience(Audience::Peers(state.audience.clone()))?;
 }
 ```
 
-The set change wakes a small task in the node, which recomputes every link's
-link grant. The peer sees `live/<caller>/call` appear in its route table, and that
+The new audience recomputes every link's link grant. The peer sees `live/<caller>/call` appear in its route table, and that
 appearance *is* the ring. The peer answers by ringing back, and each side
 subscribes to the other. A hang-up removes the peer from the set, and the
 path disappears at once.
@@ -546,7 +543,7 @@ admits. The publisher's set ends at the publisher's node, so offering the
 publication to a media relay would hand it to strangers.
 
 A node's relay links do not go through the policy at all. Their grant is
-`Grant::everything()`, and the `LinkRole::MediaRelayLink` arm of `visible_paths` is the
+`Grant::everything()`, and the `LinkRole::MediaRelay` arm of `visible_paths` is the
 only thing that keeps a publication off them. A relay link attached as
 trusted also sees the node's peer group publications, for fan-out. A browser can reach a node only
 through a media relay, so it never sees a `Peers` publication.
@@ -655,8 +652,8 @@ Which type to use for each goal:
 | let peers without a token in too | `.with_fallback(Open(..))` on the `Verify` |
 | give rights that end at a set time | return a `Grant` with `with_expires(..)` |
 | show a broadcast to every granted session, media relays included | `Audience::Granted` |
-| show a broadcast to a few peers, and never to a media relay | `Audience::Peers(watchable)` |
+| show a broadcast to a few peers, and never to a media relay | `Audience::peers(set)` |
 | show a broadcast to a peer group's members | `group.publish(name)`, experimental |
-| change who sees a broadcast | update the `Peers` set, or `Publication::set_audience` |
+| change who sees a broadcast | `Publication::set_audience` |
 | play a ticket under any policy | `Node::subscribe_ticket` |
 | present a token when dialing | `ConnectOpts::with_token`, or `MediaRelayConfig::with_token` for a media relay |

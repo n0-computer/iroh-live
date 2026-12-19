@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use tokio_util::sync::CancellationToken;
 #[cfg(feature = "capture")]
 use tracing::info;
 use tracing::{debug, warn};
@@ -74,6 +74,7 @@ pub struct AudioFormat {
 
 /// What keeps a source's producer running, dropped with the last handle.
 #[derive(Debug)]
+#[allow(dead_code, reason = "each variant is held for what its drop does")]
 enum Driver {
     /// A thread that watches the stop token.
     Thread,
@@ -100,7 +101,7 @@ struct VideoInner {
     frames: FrameReader,
     demand: Demand,
     stop: CancellationToken,
-    driver: Driver,
+    _driver: Driver,
 }
 
 impl Drop for VideoInner {
@@ -165,7 +166,7 @@ impl VideoSource {
                 frames,
                 demand,
                 stop,
-                driver,
+                _driver: driver,
             }),
         }
     }
@@ -501,29 +502,6 @@ impl VideoSource {
     #[must_use]
     pub fn label(&self) -> &str {
         &self.inner.label
-    }
-
-    /// Returns a future that resolves once the source has closed its device.
-    ///
-    /// The device closes on the capture thread after the last handle is
-    /// dropped. Bound the wait: a thread stuck in a read lets go only once the
-    /// read returns, which takes up to a second on V4L2 and has no limit for
-    /// Media Foundation on Windows. Resolves at once for a source without a
-    /// device. [`capture`](Self::capture) already waits for dropped cameras,
-    /// so this is for a device something other than this crate opens next.
-    pub fn released(&self) -> WaitForCancellationFutureOwned {
-        match &self.inner.driver {
-            #[cfg(any(feature = "capture", all(target_os = "linux", feature = "rpicam")))]
-            Driver::Local(task) => task.released().cancelled_owned(),
-            #[cfg(feature = "capture")]
-            Driver::Camera(camera) => camera.released().cancelled_owned(),
-            Driver::Derived { input, .. } => input.released(),
-            Driver::Thread | Driver::Pushed => {
-                let released = CancellationToken::new();
-                released.cancel();
-                released.cancelled_owned()
-            }
-        }
     }
 }
 
@@ -990,16 +968,6 @@ mod tests {
             frames.newest_at(now()).await.is_none(),
             "the source ends with its sender"
         );
-    }
-
-    #[tokio::test]
-    async fn a_source_without_a_device_is_released_at_once() {
-        let (_sender, source) = VideoSource::push(VideoFormat {
-            size: video::Size::new(2, 2),
-            rate: rate(30),
-        });
-        // A pushed source holds no device, so nothing waits on it.
-        source.released().await;
     }
 
     #[tokio::test]

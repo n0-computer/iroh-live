@@ -1329,60 +1329,6 @@ async fn timestamps_are_not_recorded_by_default() {
     feeder.abort();
 }
 
-/// A sampling reader takes the newest picture with its timing, and nothing twice.
-#[tokio::test]
-async fn take_latest_video_hands_out_the_newest_picture_once() {
-    let format = VideoFormat {
-        size: moq_video::Size::new(64, 48),
-        rate: fps(30),
-    };
-    let (sender, source) = VideoSource::push(format);
-    let feeder = tokio::spawn(push_frames(sender, format));
-    let broadcast = LocalBroadcast::new();
-    broadcast
-        .set_video(
-            source,
-            software(VideoEncoding::single(VideoRendition::new("video"))),
-        )
-        .expect("valid");
-    let player = RemoteBroadcast::from_local(&broadcast)
-        .play(PlayerConfig::default())
-        .expect("valid");
-    let take = || async {
-        tokio::time::timeout(TIMEOUT, async {
-            loop {
-                if let Some(taken) = player.take_latest_video() {
-                    return taken;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("a picture is presented")
-    };
-    let (first, timing) = take().await;
-    assert_eq!(
-        Ok(timing.pts),
-        Duration::try_from(first.timestamp),
-        "the timing is the frame's"
-    );
-    assert!(timing.decoded_at <= timing.presented_at);
-    assert_eq!(player.video_timing(first.timestamp), Some(timing));
-    let mut arrived = timing.arrived_at.is_some();
-    for _ in 0..10 {
-        let (next, timing) = take().await;
-        assert!(
-            next.timestamp > first.timestamp,
-            "{:?} was handed out again",
-            next.timestamp
-        );
-        arrived |= timing.arrived_at.is_some();
-    }
-    assert!(arrived, "no picture knew when its data arrived");
-    drop(player);
-    feeder.abort();
-}
-
 /// A reader on its own tick takes every picture presented between two takes, once and in order.
 #[tokio::test]
 async fn a_video_backlog_hands_out_every_presented_picture_once() {
