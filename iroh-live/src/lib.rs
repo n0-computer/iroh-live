@@ -167,9 +167,9 @@ pub mod media {
     pub use moq_audio as audio;
     #[cfg(feature = "player")]
     pub use moq_ext_player::{
-        Adaptation, AudioMode, AudioPlaybackStats, Catalog, DEFAULT_LATENCY, Delay,
-        IMMEDIATE_LATENCY, MediaKind, NetworkSample, PlaybackStats, Player, PlayerConfig,
-        PlayerStatus, PlayoutTiming, RemoteBroadcast, RenditionMode, VideoBacklog,
+        Adaptation, AudioFrame, AudioFrames, AudioMode, AudioPlaybackStats, Catalog,
+        DEFAULT_LATENCY, Delay, IMMEDIATE_LATENCY, MediaKind, NetworkSample, PlaybackStats, Player,
+        PlayerConfig, PlayerStatus, PlayoutTiming, RemoteBroadcast, RenditionMode, VideoBacklog,
         VideoPlaybackStats, video_rendition,
     };
     #[cfg(feature = "publisher")]

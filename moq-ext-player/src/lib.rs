@@ -29,6 +29,7 @@
 //! - [`Player`]: decodes the chosen rendition and keeps audio and video in step.
 //! - [`VideoFrames`]: the frame stream every renderer reads.
 //! - [`VideoBacklog`]: a queue of every presented picture with its timing.
+//! - [`AudioFrames`]: the decoded audio, for analysis or a custom output.
 //! - [`RenditionMode`]: how the video rendition is chosen, re-exported from
 //!   `moq_ext_adaptive`.
 //!
@@ -44,7 +45,7 @@
 //!
 //! | Future | Safe | Dropping it |
 //! |---|---|---|
-//! | [`VideoFrames::next`], [`RemoteBroadcast::closed`] | yes | loses nothing |
+//! | [`VideoFrames::next`], [`AudioFrames::next`], [`RemoteBroadcast::closed`] | yes | loses nothing |
 //! | [`RemoteBroadcast::catalog_within`] | yes | stops waiting |
 //! | `RemoteBroadcast::mux_source` (feature `record`) | yes | stops waiting |
 
@@ -76,8 +77,8 @@ pub use self::{
     catalog::video_rendition,
     network::NetworkSample,
     player::{
-        Adaptation, AudioMode, DEFAULT_LATENCY, IMMEDIATE_LATENCY, Player, PlayerConfig,
-        PlayerStatus, RenditionMode, VideoBacklog,
+        Adaptation, AudioFrame, AudioFrames, AudioMode, DEFAULT_LATENCY, IMMEDIATE_LATENCY, Player,
+        PlayerConfig, PlayerStatus, RenditionMode, VideoBacklog,
     },
     remote::RemoteBroadcast,
     stats::{AudioPlaybackStats, MediaKind, PlaybackStats, PlayoutTiming, VideoPlaybackStats},

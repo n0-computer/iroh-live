@@ -144,9 +144,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 One `Engine` mixes every player that uses it, so a program that listens to
-several broadcasts opens the speaker once. A program without a speaker that
-only shows the audio level uses `AudioMode::Decode` and reads the level from
-`Player::stats()`.
+several broadcasts opens the speaker once. A program that processes the audio
+itself, without a speaker, uses `AudioMode::Decode` and reads
+`Player::audio_frames()`.
 
 ## Many listeners and browsers
 
