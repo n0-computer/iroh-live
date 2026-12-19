@@ -42,6 +42,8 @@ pub struct ValueReader<T> {
     /// The track on [`broadcast`](Self::broadcast), or `None` once it ended
     /// or when that broadcast has no such track.
     track: Option<json::snapshot::Consumer<T>>,
+    /// The options of every track the reader opens.
+    config: json::snapshot::consumer::Config,
 }
 
 impl<T> fmt::Debug for ValueReader<T> {
@@ -57,21 +59,23 @@ impl<T> fmt::Debug for ValueReader<T> {
 impl<T: DeserializeOwned> ValueReader<T> {
     /// Creates a reader of track `name` that follows `subscription`.
     ///
-    /// Opens the track on the broadcast that serves the path now.
+    /// Opens the track on the broadcast that serves the path now, with `config`.
     pub(crate) fn new(
         subscription: Subscription,
         current: watch::Receiver<broadcast::Consumer>,
         name: &str,
+        config: json::snapshot::consumer::Config,
     ) -> Result<Self, moq_net::Error> {
         let mut current = current;
         let broadcast = current.borrow_and_update().clone();
-        let track = open(&broadcast, name)?;
+        let track = open(&broadcast, name, &config)?;
         Ok(Self {
             subscription,
             name: name.to_string(),
             current,
             broadcast,
             track: Some(track),
+            config,
         })
     }
 
@@ -166,7 +170,7 @@ impl<T: DeserializeOwned> ValueReader<T> {
     /// Opens the track on the broadcast that serves the path now.
     fn reopen(&mut self) {
         self.broadcast = self.current.borrow_and_update().clone();
-        self.track = match open(&self.broadcast, &self.name) {
+        self.track = match open(&self.broadcast, &self.name, &self.config) {
             Ok(track) => {
                 debug!(path = %self.subscription.path(), track = self.name, "reading the value track of a new broadcast");
                 Some(track)
@@ -214,11 +218,12 @@ enum Read {
     Next,
 }
 
-/// Opens the latest-value track `name` of `broadcast`.
+/// Opens the latest-value track `name` of `broadcast` with `config`.
 fn open<T: DeserializeOwned>(
     broadcast: &broadcast::Consumer,
     name: &str,
+    config: &json::snapshot::consumer::Config,
 ) -> Result<json::snapshot::Consumer<T>, moq_net::Error> {
     let track = broadcast.track(name)?;
-    Ok(json::snapshot::Consumer::new(track, Default::default()))
+    Ok(json::snapshot::Consumer::new(track, config.clone()))
 }

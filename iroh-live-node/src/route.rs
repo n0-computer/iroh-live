@@ -32,6 +32,7 @@ use tracing::{Instrument, debug, info, info_span};
 use crate::{
     Error, LinkId, Node, ServingLink, Session, ValueReader,
     claim::PathClaim,
+    json,
     node::Shared,
     publish::check_path,
     state::{LinkEntry, State},
@@ -630,11 +631,8 @@ impl Subscription {
     /// [`PublishBuilder::build_value`](crate::PublishBuilder::build_value) or
     /// a [`ValueWriter`](crate::ValueWriter). A late reader gets the current
     /// value at once. The reader follows the subscription to a restarted
-    /// publisher's broadcast, and ends once the subscription closes. For
-    /// other limits, pass [`broadcast`](Self::broadcast)`().track(name)` to
-    /// [`json::snapshot::Consumer::new`] with a config of its own.
-    ///
-    /// [`json::snapshot::Consumer::new`]: crate::json::snapshot::Consumer::new
+    /// publisher's broadcast, and ends once the subscription closes.
+    /// [`value_track_with`](Self::value_track_with) takes other limits.
     ///
     /// # Errors
     ///
@@ -655,7 +653,24 @@ impl Subscription {
     /// # }
     /// ```
     pub fn value_track<T: DeserializeOwned>(&self, name: &str) -> Result<ValueReader<T>, Error> {
-        let reader = ValueReader::new(self.clone(), self.inner.current.subscribe(), name)
+        self.value_track_with(name, Default::default())
+    }
+
+    /// Returns a reader of the latest-value JSON track `name`, as [`value_track`](Self::value_track) does, with `config`.
+    ///
+    /// Without a [`max_size`](json::snapshot::consumer::Config::max_size),
+    /// a value may take a whole group, 32 MiB, to rebuild, so set one to read
+    /// a peer's track with a small value.
+    ///
+    /// # Errors
+    ///
+    /// As [`value_track`](Self::value_track).
+    pub fn value_track_with<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        config: json::snapshot::consumer::Config,
+    ) -> Result<ValueReader<T>, Error> {
+        let reader = ValueReader::new(self.clone(), self.inner.current.subscribe(), name, config)
             .map_err(|source| e!(Error::Moq { source }))?;
         debug!(path = %self.inner.path, track = name, "reading value track");
         Ok(reader)
