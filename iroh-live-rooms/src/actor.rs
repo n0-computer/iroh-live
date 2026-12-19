@@ -217,7 +217,7 @@ impl Actor {
         }
     }
 
-    /// Returns whether the [`RoomService`](crate::RoomService) this room belongs to are shutting down.
+    /// Returns whether the [`RoomService`](crate::RoomService) this room belongs to is shutting down.
     fn closing(&self) -> bool {
         self.rooms_closing.load(Ordering::Relaxed)
     }
