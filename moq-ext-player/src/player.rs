@@ -536,11 +536,9 @@ impl Player {
     /// Returns the timing of the presented picture at `timestamp`, or `None` once it left the timeline.
     ///
     /// `timestamp` is the `timestamp` of a frame from
-    /// [`video_frames`](Self::video_frames). Its `arrived_at`, `decoded_at` and
-    /// `presented_at` tell the time on the network from the time in the decoder
-    /// and in the playout clock. Look a frame up soon after it is handed out.
-    /// Also `None` for a timestamp without a timescale, which no presented
-    /// picture has.
+    /// [`video_frames`](Self::video_frames). Look a frame up soon after it is
+    /// handed out. Also `None` for a timestamp without a timescale, which no
+    /// presented picture has.
     ///
     /// # Examples
     ///

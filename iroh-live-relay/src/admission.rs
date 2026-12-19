@@ -78,7 +78,7 @@ impl Anonymous {
     /// identified client with `--auth-own-paths everyone`. `None` refuses the
     /// session.
     ///
-    /// The spots here are those in the peer areas without groups, such as
+    /// The spots here are those in the ungrouped peer areas, such as
     /// `live/<id>`, which leave out every room: a client publishes in a room
     /// only with a token that names it.
     // TODO(upstream): moq-relay checks an announcement only against the
@@ -334,7 +334,7 @@ fn raw_name(path: &str) -> &str {
 /// # Errors
 ///
 /// Fails with [`Error::NotOwner`] for a ticket whose path lies outside its
-/// peer's spots in the peer areas without groups of `areas`, see
+/// peer's spots in the ungrouped peer areas of `areas`, see
 /// [`PeerAreas::owns_ungrouped_spot`]. Pulling it would let one peer's
 /// broadcast pass for another's.
 pub(crate) fn requested_ticket(
@@ -368,13 +368,7 @@ mod tests {
     use iroh_live_node::PeerArea;
 
     use super::*;
-
-    /// Returns the relay's default peer areas.
-    fn areas() -> PeerAreas {
-        crate::AuthConfig::default()
-            .peer_areas()
-            .expect("the defaults")
-    }
+    use crate::default_peer_areas;
 
     /// Returns the grant on an open relay for an unidentified client that dialed `path`.
     fn unidentified_open_grant(path: &str) -> Result<moq_auth::Grant, policy::Rejection> {
@@ -387,9 +381,9 @@ mod tests {
     /// The open mode reads everything and publishes at spots, or under `anon/` for unidentified clients.
     #[test]
     fn the_open_rule_is_one_for_both_kinds() {
-        let open = Anonymous::new(true, Grant::nothing(), false, areas());
+        let open = Anonymous::new(true, Grant::nothing(), false, default_peer_areas());
         let peer = iroh::SecretKey::generate().public();
-        let relay = Grant::publish_under(areas().ungrouped_spots(&peer));
+        let relay = Grant::publish_under(default_peer_areas().ungrouped_spots(&peer));
         assert_eq!(open.grant(Some(peer)), Some(relay.clone()));
         assert!(
             !relay.allows_publish(&format!("rooms/abc/{peer}/cam")),
@@ -410,12 +404,12 @@ mod tests {
             publish: demo.into(),
             expires: None,
         };
-        let area = Anonymous::new(false, public.clone(), true, areas());
+        let area = Anonymous::new(false, public.clone(), true, default_peer_areas());
         let peer = iroh::SecretKey::generate().public();
         assert_eq!(area.grant(None), Some(public));
         let identified = area.grant(Some(peer)).expect("admitted");
         assert!(identified.allows_publish(&format!("live/{peer}/cam")));
-        let own_only = Anonymous::new(false, Grant::nothing(), true, areas());
+        let own_only = Anonymous::new(false, Grant::nothing(), true, default_peer_areas());
         assert_eq!(
             own_only.grant(None),
             None,
@@ -504,25 +498,27 @@ mod tests {
         let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
         let own = PeerArea::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, own.clone());
-        let (_, found) = requested_ticket(&format!("/{ticket}"), &areas())
+        let (_, found) = requested_ticket(&format!("/{ticket}"), &default_peer_areas())
             .expect("an owned ticket")
             .expect("a ticket");
         assert_eq!(found.publisher(), peer);
 
         let forged = BroadcastTicket::at(mallory, own);
-        let err = requested_ticket(&format!("/{forged}"), &areas()).expect_err("a forged owner");
+        let err = requested_ticket(&format!("/{forged}"), &default_peer_areas())
+            .expect_err("a forged owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         let custom =
             BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
-        let err =
-            requested_ticket(&format!("/{custom}"), &areas()).expect_err("no verifiable owner");
+        let err = requested_ticket(&format!("/{custom}"), &default_peer_areas())
+            .expect_err("no verifiable owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         // A room path names its member, but a member never offers it to a pull.
         let room = BroadcastTicket::at(
             peer,
             moq_net::Path::new(&format!("rooms/abc/{peer}/cam")).expect("a path"),
         );
-        let err = requested_ticket(&format!("/{room}"), &areas()).expect_err("a room path");
+        let err =
+            requested_ticket(&format!("/{room}"), &default_peer_areas()).expect_err("a room path");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
     }
 

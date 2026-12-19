@@ -6,12 +6,13 @@
 //! presents, if any.
 //!
 //! A relay needs an access setting to start. Any `--auth-*` or `--rcan-*`
-//! flag makes it *private*: a session gets what its token grants, or the
-//! `--auth-public-*` prefixes without one. Unidentified clients present
-//! bearer tokens (JWTs); identified clients present bearer tokens or
-//! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
-//! verified, every session reads everything, identified clients publish only
-//! at their spots in `live` and unidentified ones only under `anon/`.
+//! flag but `--auth-open-pulls`, which grants no reading, makes it *private*:
+//! a session gets what its token grants, or the `--auth-public-*` prefixes
+//! without one. Unidentified clients present bearer tokens (JWTs), and
+//! identified clients bearer tokens or key-bound rcan chains. `--auth-open`
+//! makes it *open*: no tokens are verified, every session reads everything,
+//! identified clients publish only at their spots in `live` and unidentified
+//! ones only under `anon/`.
 //!
 //! The relay declares [peer areas](iroh_live_node::PeerAreas): `live/{peer}`,
 //! `rooms/{group}/{peer}` and those `--peer-area` adds. Inside a peer area an
@@ -19,9 +20,9 @@
 //! endpoint id, such as `live/<id>/...` or `rooms/<room id>/<id>/...`, and only
 //! where its grant reaches. An unidentified client has no spot, so it
 //! publishes in no peer area. A grant that publishes above a peer area, such
-//! as one for every path or for `rooms`, is refused for every client. So an
-//! iroh-live node can trust the relay with `live` and with a room, see
-//! [`MediaRelayConfig::with_trusted_prefix`](iroh_live_node::MediaRelayConfig::with_trusted_prefix).
+//! as one for every path or for `rooms`, is refused. So an iroh-live node can
+//! [trust](iroh_live_node::MediaRelayConfig::with_trusted_prefix) the relay
+//! with `live` and with a room.
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`].
@@ -197,7 +198,7 @@ pub struct AuthConfig {
     #[arg(id = "auth_open_pulls", long = "auth-open-pulls")]
     pub open_pulls: bool,
 
-    /// Lets iroh clients also publish at their spots in the peer areas without groups, such as `live/<id>/...`.
+    /// Lets iroh clients also publish at their spots in the ungrouped peer areas, such as `live/<id>/...`.
     ///
     /// Any value but `none` makes the relay private.
     #[arg(
@@ -256,12 +257,10 @@ pub struct AuthConfig {
     /// Declares a peer area beside `live/{peer}` and `rooms/{group}/{peer}`, such as `studio/a/{peer}`.
     ///
     /// Inside a peer area an iroh client publishes only at its spot,
-    /// `<prefix>/<its id>/...`, whatever its token grants, and a token that
-    /// publishes above one is refused. `<prefix>/{group}/{peer}` declares a
-    /// peer area for each group beneath `<prefix>`, as rooms use. Repeatable.
-    /// The defaults stay, since nodes trust a media relay with `live` by
-    /// default. On an open relay a peer area lies outside `anon/`, where
-    /// unidentified clients publish.
+    /// `<prefix>/<its id>/...`, whatever its token grants.
+    /// `<prefix>/{group}/{peer}` declares a peer area for each group beneath
+    /// `<prefix>`, as rooms use. Repeatable. On an open relay a peer area must
+    /// lie outside `anon/`, where unidentified clients publish.
     #[arg(id = "peer_area", long = "peer-area", value_name = "PATTERN")]
     pub peer_areas: Vec<PeerArea>,
 }
@@ -290,7 +289,7 @@ impl AuthConfig {
 
 /// Which iroh clients may also publish at their spots, the value of `--auth-own-paths`.
 ///
-/// A client's spots here are those in the peer areas without groups,
+/// A client's spots here are those in the ungrouped peer areas,
 /// `live/<id>/...` by default. This setting never covers a room path,
 /// `rooms/<room id>/<id>/...`: a client publishes there only with a token
 /// that names the room.
@@ -434,6 +433,14 @@ fn mime_from_path(path: &str) -> &'static str {
         Some("ico") => "image/x-icon",
         _ => "application/octet-stream",
     }
+}
+
+/// Returns the relay's default peer areas, for the crate's tests.
+#[cfg(test)]
+pub(crate) fn default_peer_areas() -> PeerAreas {
+    AuthConfig::default()
+        .peer_areas()
+        .expect("the default peer areas are valid")
 }
 
 #[cfg(test)]

@@ -384,6 +384,13 @@ pub(crate) fn peer_areas() -> PeerAreas {
         .expect("the default peer areas are valid")
 }
 
+/// Returns the pulls of a relay with the default peer areas, which dial from `endpoint` into `cluster` and linger for [`PULL_LINGER`].
+pub(crate) fn pulls(endpoint: iroh::Endpoint, cluster: &Cluster) -> Pulls {
+    Pulls::new(endpoint, cluster.clone(), peer_areas())
+        .expect("the default peer areas are valid")
+        .with_limits(lingering())
+}
+
 /// Binds a node for the relay-link tests.
 ///
 /// It only dials. Mount it with [`serve`] to accept sessions.
@@ -493,6 +500,16 @@ pub(crate) async fn browser_publishing_each(
     paths: &[&str],
     token: &str,
 ) -> Box<dyn std::any::Any> {
+    browser_publishing_at(relay, "", paths, token).await
+}
+
+/// Dials `relay` at `root` as a browser that publishes each of `paths` beneath it with `token`, and returns what holds the session.
+pub(crate) async fn browser_publishing_at(
+    relay: &TestRelay,
+    root: &str,
+    paths: &[&str],
+    token: &str,
+) -> Box<dyn std::any::Any> {
     let browser = moq_tokio::origin::spawn();
     let routes: Vec<_> = paths
         .iter()
@@ -503,6 +520,7 @@ pub(crate) async fn browser_publishing_each(
         })
         .collect();
     let mut url = relay.url();
+    url.set_path(root);
     url.query_pairs_mut().append_pair("jwt", token);
     let connection = noq_client().with_publisher(browser.consume()).connect(url);
     let session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
@@ -537,6 +555,53 @@ pub(crate) fn publish_at(node: &iroh_live::Node, path: &str) -> Box<dyn std::any
         .expect("publish");
     let counter = counter(publication.broadcast(), 0);
     Box::new((publication, counter))
+}
+
+/// Publishes a counter at `node`'s own path `live/<id>/<name>`, and returns the path and what keeps it alive.
+pub(crate) fn publish_own(node: &iroh_live::Node, name: &str) -> (String, Box<dyn std::any::Any>) {
+    let path = PeerArea::default()
+        .path_for(node.id(), name)
+        .expect("a path")
+        .to_string();
+    let publication = publish_at(node, &path);
+    (path, publication)
+}
+
+/// Publishes a generated video broadcast as `name` on `node`.
+///
+/// The broadcast stays published while the returned publication lives.
+pub(crate) fn publish_video(
+    node: &iroh_live::Node,
+    name: &str,
+) -> iroh_live::Publication<iroh_live::media::LocalBroadcast> {
+    let publication: iroh_live::Publication<iroh_live::media::LocalBroadcast> =
+        node.publish(name).build().expect("publish");
+    let broadcast = publication.broadcast();
+    let source = VideoSource::test_pattern(
+        video::Size::new(320, 240),
+        video::FrameRate::new(30, 1).expect("a valid rate"),
+    )
+    .expect("the pattern thread starts");
+    broadcast
+        .set_video(source, VideoEncoding::single(VideoRendition::new("video")))
+        .expect("set video");
+    publication
+}
+
+/// Starts an iroh publisher with a video broadcast, and returns a ticket to it.
+pub(crate) async fn start_publisher(
+    name: &str,
+) -> (
+    TestNode,
+    iroh_live::Publication<iroh_live::media::LocalBroadcast>,
+    iroh_live::BroadcastTicket,
+) {
+    let node = TestNode::spawn(iroh_live::NodeConfig::default()).await;
+    let broadcast = publish_video(&node.node, name);
+    let ticket = PeerArea::default()
+        .ticket_for(node.id(), name)
+        .expect("a valid broadcast name");
+    (node, broadcast, ticket)
 }
 
 /// Waits until `link` reports `status`.

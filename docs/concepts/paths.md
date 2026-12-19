@@ -17,9 +17,10 @@ peer publish only under its own id.
 
 A *peer area* is declared as a pattern. `live/{peer}`, which every node
 declares, makes `live/<id>` and every path beneath it the *spot* of the peer
-`<id>`. A declaration may instead give each group its own peer area:
+`<id>`, and is an *ungrouped peer area*: one area that every peer shares. A
+declaration may instead give each group its own peer area:
 `rooms/{group}/{peer}`, which a node that runs rooms declares, makes every
-`rooms/<room id>` a group's peer area with the spots
+`rooms/<room id>` a *group's peer area* with the spots
 `rooms/<room id>/<endpoint id>`. A *reserved prefix* is a declared prefix in
 which no peer has a spot. `PeerAreas` holds a node's declarations, and
 `NodeConfig::with_peer_areas` sets them.
@@ -38,9 +39,7 @@ publish prefix a peer holds against its peer areas:
   and the grant decides who publishes there.
 
 Within that, a peer publishes into a node only what the policy grants and the
-paths the node reads from it: a subscription with a publisher lets that
-publisher publish at the path while it reads, in its own spot or outside the
-peer areas.
+paths the node reads from it, its [claims](access.md#what-goes-into-nodeconfig).
 
 ## The home area
 

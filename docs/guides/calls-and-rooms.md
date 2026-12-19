@@ -19,44 +19,50 @@ programs. The rest of this page explains how both work.
 ## Calls
 
 In a one-to-one call, each side publishes one broadcast at
-`live/<endpoint id>/call` and subscribes to the other's. The call broadcast
-starts visible to nobody. *Ringing* a peer adds it to the broadcast's
-audience, and the peer sees the path appear in its route table. Answering
-rings the caller back, which shows this side to it, and subscribes to the
-caller's side. Hanging up takes the peer out of the audience again, which
-ends its read.
+`live/<endpoint id>/call`, hidden from every peer at first, and subscribes to
+the other's. *Ringing* a peer shows this side to it and sets the peer's ring
+in the side's `rings/<peer id>` track, which that peer reads over its session
+with the caller. No listing names the track, but every peer shown the side can
+ask for it by the id of a peer it knows, and can tell when the caller rang
+that peer. The track holds only its newest value, a random number while it
+rings and `null` otherwise, but each value carries the time it was written.
+So the reader learns when the caller last rang, answered or gave up on that
+peer, sees each later ring as it happens, and may learn when the earlier ones
+started and ended. The track goes once that peer has no call and no session
+with the caller. The peer answers by ringing back and
+subscribing to the caller's side, and hanging up hides the side again, which
+ends the peer's read.
 
 `iroh_live::calls::CallService` implements this, and the [call guide](call.md)
-shows the setup. Its `ticket()` names this side, for a peer to call, and
-`next_ring()` waits for a peer that rings. `irl call` and the [Android demo](../advanced/android.md) use the same convention, so
-they can call each other. A policy that admits only contacts also keeps
-strangers from ringing.
+shows the setup. Its `ticket()` names this side for a peer to call, and
+`next_ring()` waits for a peer that rings. `irl call` and the
+[Android demo](../advanced/android.md) use the same convention, so they can
+call each other. A policy that admits only contacts also keeps strangers from
+ringing.
 
 ## Rooms
 
-A room is an [iroh-gossip](https://github.com/n0-computer/iroh-gossip) topic.
-Its members announce themselves and the names of the broadcasts they publish
-into the room. Each room runs on a [peer group](../concepts/peer-groups.md)
-at `rooms/<room id>`. Each member publishes at
-`rooms/<room id>/<endpoint id>/<name>`, to an audience of the current
-members, and subscribes to the members it wants to show.
+A room is an [iroh-gossip](https://github.com/n0-computer/iroh-gossip) topic,
+where the members announce themselves and the names of the broadcasts they
+publish into the room. Each room runs on a
+[peer group](../concepts/peer-groups.md) at `rooms/<room id>`. A member
+publishes at `rooms/<room id>/<endpoint id>/<name>`, to an audience of the
+current members, and subscribes to the members it wants to show.
 
 - A *room ticket* holds the room's secret and some bootstrap members. The
-  gossip topic and the public room id are derived from the secret. Anyone
-  who has the ticket can join and read the room, so it is a secret.
-- A member that leaves, or stops renewing its announcement, drops out, and
-  loses access to the others' room broadcasts at once.
-- A member that vanishes without leaving stays listed until its lease runs
-  out, about two minutes after its last renewal (see
-  [Run a room](rooms.md)). If this node had a direct session with the
-  member, the member turns `Disconnected` sooner, when the last session
-  closes.
-- A member that shows everyone subscribes to every other member. No server
-  mixes the media, and only a media relay the members attach as trusted
-  forwards it, so rooms without one suit small groups.
+  gossip topic and the public room id derive from the secret. Anyone who has
+  the ticket can join and read the room, so it is a secret.
+- A member that leaves, or whose lease runs out, drops out and loses access
+  to the others' room broadcasts at once. A member that vanishes stays
+  listed until its lease runs out, two to two and a half minutes after its
+  last renewal, and turns `Disconnected` sooner when its last direct session
+  with this node closes (see [Membership](rooms.md#membership)).
+- No server mixes the media. Without a media relay that the members attach
+  as trusted, each member sends its media to every member that shows it, so
+  such rooms suit small groups.
 
 Rooms live in the `iroh-live-rooms` crate, behind the `rooms` feature of
-`iroh-live`. They know nothing about media.
+`iroh-live`, and know nothing about media.
 
 ## Where to go next
 

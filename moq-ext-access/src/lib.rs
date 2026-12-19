@@ -379,12 +379,10 @@ pub const MEDIA_RELAY_ROLE: &str = "media-relay";
 /// Identifies a peer group on the node that holds it.
 ///
 /// A peer group is a member list that shares the paths under a root, such as
-/// the members of a call under `rooms/<room id>`. A publication for the members only has
-/// the audience [`Audience::PeerGroup`] with the group's id.
-///
-/// A node picks each id at random. So an audience that names a peer group
-/// which has ended, or one on another node, never includes the members of a
-/// different peer group.
+/// the members of a room under `rooms/<room id>`. A publication for the
+/// members only has the audience [`Audience::PeerGroup`] with the group's id.
+/// A node picks each id at random, so an audience that names an ended peer
+/// group, or one on another node, never includes the members of another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PeerGroupId(pub u64);
 
@@ -397,14 +395,11 @@ pub enum Audience<P: PeerId> {
     /// Only these peers.
     ///
     /// The publisher changes the set by setting a new audience. A node never
-    /// offers such a publication to a media relay or
-    /// a session with the [media relay role](MEDIA_RELAY_ROLE), since either serves what it reads to
-    /// everyone it admits.
-    ///
-    /// Still, never put a media relay's endpoint id in the set. A relay that
-    /// dials as an ordinary peer would then see the publication, and so would
-    /// a media relay that reads from an older publisher that does not know
-    /// the [`MEDIA_RELAY_ROLE`] value.
+    /// offers such a publication to a media relay or a session with the
+    /// [media relay role](MEDIA_RELAY_ROLE), since either serves what it reads
+    /// to everyone it admits. Still, never put a media relay's endpoint id in
+    /// the set: a relay that dials as an ordinary peer would then see the
+    /// publication.
     Peers(BTreeSet<P>),
     /// Only the current members of the peer group with this id.
     ///
@@ -452,8 +447,6 @@ impl<P: PeerId> ResolvedAudience<P> {
     /// Returns a snapshot of `audience`, with `members` looking up a peer group's members.
     ///
     /// `members` is called only for an [`Audience::PeerGroup`], with its id.
-    /// The snapshot of a peer group is a [`Peers`](Self::Peers) set of its
-    /// members.
     ///
     /// # Examples
     ///

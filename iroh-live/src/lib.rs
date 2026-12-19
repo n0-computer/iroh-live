@@ -18,9 +18,6 @@
 //!
 //! A [`BroadcastTicket`] holds a publisher's endpoint id and the path of one
 //! of its broadcasts, and [`Node::subscribe_ticket`] reads that broadcast.
-//! The reader's node lets the publisher send the broadcast in only at a path
-//! the publisher may claim: its own spot in one of the reader's peer areas, or
-//! a path outside them all.
 //!
 //! The [`node`] crate docs explain the concepts behind these calls: links and
 //! the route table, the grant of each session, the peer areas that keep each
@@ -250,7 +247,7 @@ pub use iroh_live_rooms as rooms;
 /// let publication = node.publish("control").build_value::<u64>("latency")?;
 /// publication.broadcast().update(&150)?;
 ///
-/// // On another node, which lets `node` publish into it.
+/// // On another node.
 /// let subscription = other.subscribe(publication.path()).await?;
 /// let mut latency = subscription.value_track::<u64>("latency")?;
 /// while let Some(newest) = latency.latest().await? {

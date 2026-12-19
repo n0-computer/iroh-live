@@ -8,7 +8,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{cluster, peer_areas};
+use common::{cluster, pulls};
 use iroh::SecretKey;
 use iroh_live::BroadcastTicket;
 use iroh_live_node::{PeerArea, test_util::endpoint};
@@ -39,9 +39,7 @@ async fn the_relay_holds_at_most_its_total_of_pulls() {
     let (cluster, _driver) = cluster();
     let mut limits = Limits::default();
     limits.total = 2;
-    let pulls = Pulls::new(endpoint().await, cluster, peer_areas())
-        .expect("valid areas")
-        .with_limits(limits);
+    let pulls = pulls(endpoint().await, &cluster).with_limits(limits);
     let (first, second, third) = (ticket(), ticket(), ticket());
 
     let _first = start(&pulls, browser(1), &first).expect("room for the first");
@@ -57,9 +55,7 @@ async fn a_client_holds_at_most_its_share_of_pulls() {
     let (cluster, _driver) = cluster();
     let mut limits = Limits::default();
     limits.per_client = 2;
-    let pulls = Pulls::new(endpoint().await, cluster, peer_areas())
-        .expect("valid areas")
-        .with_limits(limits);
+    let pulls = pulls(endpoint().await, &cluster).with_limits(limits);
     let (first, second, third) = (ticket(), ticket(), ticket());
     let client = browser(1);
 
@@ -86,9 +82,7 @@ async fn a_client_starts_new_dials_at_a_limited_rate() {
     let mut limits = Limits::default();
     limits.dial_burst = 2;
     limits.dial_interval = Duration::from_secs(3600);
-    let pulls = Pulls::new(endpoint().await, cluster, peer_areas())
-        .expect("valid areas")
-        .with_limits(limits);
+    let pulls = pulls(endpoint().await, &cluster).with_limits(limits);
     let (first, second, third) = (ticket(), ticket(), ticket());
     let client = Client::Peer(SecretKey::generate().public());
 
@@ -113,9 +107,7 @@ async fn spellings_of_one_ticket_share_a_pull() {
     let (cluster, _driver) = cluster();
     let mut limits = Limits::default();
     limits.total = 1;
-    let pulls = Pulls::new(endpoint().await, cluster, peer_areas())
-        .expect("valid areas")
-        .with_limits(limits);
+    let pulls = pulls(endpoint().await, &cluster).with_limits(limits);
     let ticket = ticket();
     let lower = ticket.to_string();
     // The scheme is case-insensitive, so this is another spelling of the ticket.

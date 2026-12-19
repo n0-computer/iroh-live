@@ -77,7 +77,7 @@ fn expiry_after(ttl: Duration) -> Result<SystemTime> {
 /// A publish grant of every path lies above the peer areas, which nodes and
 /// iroh-live-relay refuse, so `--all` publishes only in the home area, where
 /// each holder publishes at its own spot.
-fn everything_but_publish() -> MoqCapability {
+fn read_all_publish_live() -> MoqCapability {
     let live = PeerArea::default().prefix().clone();
     MoqCapability::new()
         .with_subscribe(Prefixes::all())
@@ -87,8 +87,8 @@ fn everything_but_publish() -> MoqCapability {
 /// Returns the chain `args` describe, issued with the principal's `key`.
 fn mint(key: &iroh::SecretKey, args: &RcanMintArgs) -> Result<Chain> {
     let capability = match args.all {
-        true if args.grant.pull => everything_but_publish().with_pull(Prefixes::all()),
-        true => everything_but_publish(),
+        true if args.grant.pull => read_all_publish_live().with_pull(Prefixes::all()),
+        true => read_all_publish_live(),
         false => capability(&args.grant)?,
     };
     if capability.subscribe.is_empty() && capability.publish.is_empty() {

@@ -50,9 +50,10 @@ These docs use each term below in one meaning only.
 | Session grant | A peer's grant on one session: the policy's grant plus claims and peer group membership, cut to the peer's spots in the peer areas |
 | Simulcast | Encoding one source as several renditions at once, which makes a ladder |
 | Spot | A peer's place in a peer area, `<area>/<its id>`, such as `live/<id>` or `rooms/<room id>/<id>`, and every path beneath it. A client without an endpoint id has none |
-| Via | Which routes may serve a `Node::subscribe`: any, only the publisher's own sessions, or only attached media relays. See [Nodes, sessions and routes](../advanced/nodes.md#sources) |
 | Ticket | A string that names a broadcast (`BroadcastTicket`) or a room (`RoomTicket`). A call ticket is a broadcast ticket. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
 | Track | One stream inside a broadcast: a rendition, the audio, or data |
 | Trusted media relay | A media relay the node trusts to keep each publisher to its own spot under the prefixes it names with `MediaRelayConfig::with_trusted_prefix`, and under `live` by default. It serves reads with a publisher there, and sees the publications of peer groups under the roots it names. See [Peer groups](../concepts/peer-groups.md#trusted-media-relays) |
+| Ungrouped peer area | A peer area that every peer shares, declared as `<prefix>/{peer}`, such as `live`. A group's peer area comes instead from a per-group declaration `<prefix>/{group}/{peer}`. See [Paths and tickets](../concepts/paths.md#peer-areas-and-spots) |
 | Unidentified client | A client of a media relay known only by the token it presents, such as a browser. See [Access](relay.md#access) |
+| Via | Which carriers may serve a `Node::subscribe`: the publisher's sessions and trusted media relays (`Via::Any`), its sessions only (`Via::Direct`), or only media relays trusted for the path (`Via::Relays`). See [Nodes, sessions and routes](../advanced/nodes.md#reading-and-via) |
 | Viewer | A person or program that watches a broadcast. "Subscriber" is the node-level role, and "reader" reads a data track |

@@ -2,7 +2,7 @@
 
 use std::{
     fmt,
-    sync::{Arc, Weak},
+    sync::{Arc, PoisonError, Weak},
     time::Instant,
 };
 
@@ -16,7 +16,7 @@ use n0_error::{AnyError, e};
 use n0_future::task::AbortOnDropHandle;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::{
     BroadcastTicket, Error, Node, PeerGroupId,
@@ -31,7 +31,7 @@ use crate::{
 /// See [`moq_ext_access::Audience`].
 pub type Audience = moq_ext_access::Audience<EndpointId>;
 
-/// An [`Audience`] as the registry keeps it: the current set, not its watcher.
+/// An [`Audience`] as the registry keeps it, with a peer group's current members.
 pub(crate) type ResolvedAudience = moq_ext_access::ResolvedAudience<EndpointId>;
 
 /// A builder for a single publication, from [`Node::publish`] or [`Node::publish_at`].
@@ -66,7 +66,7 @@ pub struct PublishBuilder<'a> {
     node: &'a Node,
     place: Place,
     audience: Audience,
-    /// The root of the peer group last chosen as the audience, which then places the name.
+    /// The root of the peer group that places the name, for [`PeerGroup::publish`].
     peer_group: Option<Path>,
 }
 
@@ -101,9 +101,6 @@ impl<'a> PublishBuilder<'a> {
     }
 
     /// Publishes into `peer_group` at `<root>/<this node's id>/<name>`, for [`PeerGroup::publish`].
-    ///
-    /// A later [`audience`](Self::audience) replaces the peer group, and the
-    /// home area places the name again.
     pub(crate) fn in_peer_group(self, peer_group: &PeerGroup) -> Self {
         let mut builder = self.audience(peer_group.audience());
         builder.peer_group = Some(peer_group.root().clone());
@@ -114,11 +111,12 @@ impl<'a> PublishBuilder<'a> {
     ///
     /// [`Publication::set_audience`] changes it later.
     ///
-    /// On a [`PeerGroup::publish`] builder it replaces the peer group, so the
-    /// name goes to this node's spot in its home area.
+    /// On a [`PeerGroup::publish`] builder the broadcast stays under the
+    /// peer group's root, so any other audience makes [`build`](Self::build)
+    /// fail with [`Error::PeerGroupMismatch`], as
+    /// [`Publication::set_audience`] does.
     pub fn audience(mut self, audience: Audience) -> Self {
         self.audience = audience;
-        self.peer_group = None;
         self
     }
 
@@ -309,10 +307,9 @@ impl Core {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
-        // A panic elsewhere may have poisoned the lock, and this runs in a drop.
-        let Ok(mut state) = shared.state.lock() else {
-            return;
-        };
+        // A panic elsewhere may have poisoned the lock. Unpublish anyway, or
+        // the publication would stay offered.
+        let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = state.remove_publication(self.id) {
             info!(path = %entry.path, "unpublished");
         }
@@ -390,7 +387,17 @@ impl<B> Publication<B> {
         let Some(shared) = core.shared.upgrade() else {
             return Ok(());
         };
-        let mut state = shared.state.lock().expect("poisoned");
+        let mut state = match shared.state.lock() {
+            Ok(state) => state,
+            // A panic elsewhere poisoned the lock. Withdraw the publication,
+            // which narrows any audience, rather than keep the old one.
+            Err(poisoned) => {
+                if let Some(entry) = poisoned.into_inner().remove_publication(core.id) {
+                    warn!(path = %entry.path, "unpublished after a poisoned lock");
+                }
+                return Ok(());
+            }
+        };
         let Some(entry) = state.publications.get(&core.id) else {
             return Ok(());
         };
@@ -710,9 +717,9 @@ mod tests {
         node.shutdown().await;
     }
 
-    /// The audience chosen last places a name: a peer group's root, or the home area.
+    /// The peer group chosen last places a name, and another audience is refused.
     #[tokio::test]
-    async fn the_last_audience_places_the_name() {
+    async fn a_peer_group_builder_keeps_its_root() {
         let node = node(with_groups(NodeConfig::default())).await;
         let (first, second) = (
             node.peer_group("groups/first").expect("a peer group"),
@@ -731,14 +738,15 @@ mod tests {
         assert_eq!(peer_group_at(&node, in_second.path()), Some(second.id()));
 
         let viewer = SecretKey::generate().public();
-        let to_viewer: Publication = node
-            .publish("cam")
-            .in_peer_group(&first)
-            .audience(Audience::peers([viewer]))
-            .build()
-            .expect("publish");
-        assert_eq!(to_viewer.path().as_str(), format!("live/{}/cam", node.id()));
-        assert_eq!(peer_group_at(&node, to_viewer.path()), None);
+        for audience in [Audience::peers([viewer]), Audience::Granted] {
+            let err = node
+                .publish("cam")
+                .in_peer_group(&first)
+                .audience(audience)
+                .build::<broadcast::Producer>()
+                .expect_err("another audience under the root");
+            assert!(matches!(err, Error::PeerGroupMismatch { .. }), "{err:?}");
+        }
         node.shutdown().await;
     }
 

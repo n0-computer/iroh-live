@@ -29,37 +29,28 @@ and iroh clients through the media relay's own iroh session handler
 (`src/iroh_sessions.rs`), which `Relay::mount` adds to the endpoint's router.
 
 The handler accepts iroh sessions itself, so iroh has authenticated each
-client's endpoint id. It decides each client with a policy, as a node does,
-after the client's MoQ SETUP. An open media relay lets a client read the
-whole cluster and publish only at its spots, `live/<id>` by default. The
-relay declares the peer areas `live/{peer}`, `rooms/{group}/{peer}` and each
-`--peer-area`, refuses a grant that publishes above one, and cuts every
-other grant to the client's spots, as a node does. A
-private media relay, with any `--auth-*` or `--rcan-*` flag, gives a client
-with a valid JWT or rcan chain what the token grants, and a client without
-one the public prefixes or nothing. The media relay asks a session to reconnect when
-its grant expires, and decides live sessions again when the key
-file or the policy changes, so the client redials with a
-fresh token. Browsers go through moq-relay's admissions, which the media
-relay answers with the open grant or the browser's JWT. The
-[`iroh-live-relay` reference](../reference/relay.md) lists the flags, and
-[Run a media relay](../guides/run-relay.md) covers deployment.
+client's endpoint id. It decides each client with a policy after the
+client's MoQ SETUP, and cuts every grant to the client's spots, as a node
+does. The media relay asks a session to reconnect when its grant expires,
+and decides live sessions again when the key file or the policy changes, so
+the client redials with a fresh token. Browsers go through moq-relay's
+admissions, which the media relay answers with the same steps. The
+[`iroh-live-relay` reference](../reference/relay.md#access) lists what each
+session gets, and [Run a media relay](../guides/run-relay.md) covers
+deployment.
 
 ## Pull on demand
 
 The media relay does not need to know a publisher in advance. A session
-may ask for a name that parses as a `BroadcastTicket`. If its token allows
-the pull, with a chain that grants `read` and `use` on the ticket's path,
-or the media relay runs with `--auth-open-pulls` and admits the session to
-read the path, the media relay subscribes to the ticket's broadcast
-through a node of its own (`src/pull.rs`). `pull::Limits`, public as
+may ask for a name that parses as a `BroadcastTicket`. If the session may
+pull it, as [Pulls](../reference/relay.md#pulls) describes, the media relay
+subscribes to the ticket's broadcast through a node of its own
+(`src/pull.rs`). `pull::Limits`, public as
 `PullLimits`, caps the pulls in total and per client, and rate-limits
 each client's new dials. That node uses the cluster origin as its route
 table (`NodeConfig::with_route_table`), so the publisher's session announces the
 broadcast straight into the cluster at its own path, with no copy. The
-media relay pulls only a ticket whose path lies in the publisher's spot in an
-ungrouped peer area, such as `live/<peer>/<name>`, and refuses any other
-ticket with `NotOwner`. The session that named the ticket is
+session that named the ticket is
 served the cluster with a mount at that name (`origin::Producer::mount`),
 so it reads the broadcast under the name it asked for. From then on it is
 ordinary media relay fan-out: a second viewer of the same ticket shares

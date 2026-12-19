@@ -80,35 +80,167 @@ async fn a_pending_relay_read_ends_with_its_peer_group() {
             .is_err()
     );
     drop(group);
-    // The read was made under the root, so it ends once the root goes.
+    // The read was made under the peer group, so it ends with it.
     let _cam = publish_at(&other, path.as_str(), Audience::Granted).unwrap();
-    let result = step("the read ends with its root", read).await;
+    let result = step("the read ends with its peer group", read).await;
     assert!(matches!(result, Err(Error::NoRoute { .. })), "{result:?}");
 }
 
+/// A read that waits as a peer group comes to cover its path keeps waiting, is then served under the group's rules, and ends with the group.
 #[tokio::test]
 #[traced_test]
-async fn a_pending_read_ends_when_a_peer_group_comes_to_cover_its_path() {
+async fn a_pending_read_is_served_under_a_peer_group_that_comes_to_cover_its_path() {
     use std::future::IntoFuture;
     let (a, other) = (open().await, open().await);
-    let _other = attach_trusted(&a, &other);
-    let path = format!("{ROOT}/{}/cam", SecretKey::generate().public());
+    let trusted = attach_trusted(&a, &other);
+    let (member, outsider) = (
+        SecretKey::generate().public(),
+        SecretKey::generate().public(),
+    );
+    let paths = [member, outsider].map(|peer| format!("{ROOT}/{peer}/cam"));
     // Where no peer group lives, the owner cannot be reached, and the read
     // waits briefly for a trusted media relay.
-    let mut read = a.node.subscribe(path.as_str()).into_future();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut read)
-            .await
-            .is_err()
+    let [mut member_read, mut outsider_read] = paths
+        .clone()
+        .map(|path| a.node.subscribe(path).into_future());
+    for read in [&mut member_read, &mut outsider_read] {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), read)
+                .await
+                .is_err()
+        );
+    }
+    let group = a.node.peer_group(ROOT).unwrap();
+    group.set_members([member]);
+    let _cams: Vec<_> = paths
+        .iter()
+        .map(|path| publish_at(&other, path, Audience::Granted).unwrap())
+        .collect();
+    let read = step("the trusted relay serves the member's path", member_read)
+        .await
+        .expect("subscribe");
+    assert_eq!(
+        read.serving_link().map(|serving| serving.id),
+        Some(trusted.id())
     );
-    let _group = a.node.peer_group(ROOT).unwrap();
-    let _cam = publish_at(&other, &path, Audience::Granted).unwrap();
-    let result = step("the read ends as the root comes", read).await;
-    assert!(matches!(result, Err(Error::NoRoute { .. })), "{result:?}");
+    let result = step("the read of the outsider's path fails", outsider_read).await;
+    assert!(result.is_err(), "a media relay served a non-member's path");
+    drop(group);
+    tokio::time::timeout(Duration::from_millis(500), read.closed())
+        .await
+        .expect("the read ended with the peer group it was served under");
 }
 
+/// A read served before a peer group forms at its path ends once the group does not list its publisher.
+///
+/// Such a read holds no token of the group, so only the link check that the
+/// group's creation and member changes trigger can end it.
 #[tokio::test]
-async fn a_read_of_an_own_peer_group_publication_stays_open() {
+#[traced_test]
+async fn a_read_served_before_its_peer_group_forms_ends_without_its_publisher() {
+    let (alice, bob, relay) = (open().await, open().await, open().await);
+    let bob_group = bob.node.peer_group(ROOT).expect("a peer group");
+    bob_group.set_members([alice.id(), bob.id()]);
+    let cam: Publication = bob_group.publish("cam").build().expect("publish");
+    let member_path = cam.path().clone();
+    let outsider = SecretKey::generate().public();
+    let outsider_path = format!("{ROOT}/{outsider}/cam");
+    let _forged = publish_at(&relay, &outsider_path, Audience::Granted).expect("publish");
+    let trusted = attach_trusted(&alice, &relay);
+
+    // No peer group lives on alice yet, so the trusted media relay may serve
+    // the outsider's spot.
+    let outsider_read = step(
+        "the trusted relay serves the outsider's path",
+        alice.node.subscribe(&outsider_path),
+    )
+    .await
+    .expect("subscribe");
+    assert_eq!(
+        outsider_read.serving_link().map(|serving| serving.id),
+        Some(trusted.id())
+    );
+    let member_read = step(
+        "alice reads bob's broadcast",
+        alice.node.subscribe(&member_path),
+    )
+    .await
+    .expect("subscribe");
+    assert_eq!(
+        member_read.session().map(|session| session.peer()),
+        Some(bob.id())
+    );
+
+    let group = alice.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([bob.id()]);
+    tokio::time::timeout(Duration::from_millis(500), outsider_read.closed())
+        .await
+        .expect("the outsider's read ended at once");
+    assert!(
+        outsider_read.broadcast().is_closed(),
+        "the read still hands out the relay's broadcast"
+    );
+    // The group starts with no members, so bob's read ends if its link check
+    // ran before `set_members` listed him.
+    let ended = tokio::time::timeout(Duration::from_millis(250), member_read.closed())
+        .await
+        .is_ok();
+    let served = member_read
+        .session()
+        .is_some_and(|session| session.peer() == bob.id())
+        || member_read
+            .serving_link()
+            .is_some_and(|serving| serving.id == trusted.id());
+    assert!(ended || served, "bob's read is open but nothing serves it");
+
+    drop(group);
+    let between = step(
+        "alice reads bob's broadcast between the peer groups",
+        alice.node.subscribe(&member_path),
+    )
+    .await
+    .expect("subscribe");
+    let group = alice.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([outsider]);
+    tokio::time::timeout(Duration::from_millis(500), between.closed())
+        .await
+        .expect("the read of a non-member ended at once");
+    assert!(between.broadcast().is_closed());
+    for node in [alice, bob, relay] {
+        node.shutdown().await;
+    }
+}
+
+/// After a panic poisons the node's lock, narrowing a peer group or a publication removes it instead of panicking.
+#[tokio::test]
+async fn a_poisoned_lock_ends_the_peer_group_and_withdraws_the_publication() {
+    let a = open().await;
+    let group = a.node.peer_group(ROOT).expect("a peer group");
+    let cam: Publication = a.node.publish("cam").build().expect("publish");
+    let shared = a.node.shared.clone();
+    std::thread::spawn(move || {
+        let _state = shared.state.lock();
+        panic!("poisons the node's lock");
+    })
+    .join()
+    .expect_err("the thread panicked");
+
+    group.set_members([SecretKey::generate().public()]);
+    cam.set_audience(Audience::Granted).expect("set_audience");
+    let state = a
+        .node
+        .shared
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(!state.peer_groups.contains_key(&group.id()));
+    drop(state);
+    assert!(cam.is_withdrawn());
+}
+
+/// A read of an own peer group publication stays open while the group lives, and ends at once with it.
+#[tokio::test]
+async fn a_read_of_an_own_peer_group_publication_ends_with_the_group() {
     let a = open().await;
     let group = a.node.peer_group(ROOT).unwrap();
     let publication: Publication = a.node.publish("cam").in_peer_group(&group).build().unwrap();
@@ -119,6 +251,10 @@ async fn a_read_of_an_own_peer_group_publication_stays_open() {
         ended.is_err(),
         "own read ended with the publication and group alive"
     );
+    drop(group);
+    tokio::time::timeout(Duration::from_millis(500), sub.closed())
+        .await
+        .expect("the read ended at once");
 }
 
 /// Publishes at exactly `path` for `audience`.
@@ -353,7 +489,7 @@ async fn members_read_each_other_and_an_outsider_reads_nothing() {
 /// A member may not announce a path in another member's name, even where the policy lets it publish.
 ///
 /// The node's policy lets every peer publish anywhere under the root, and the
-/// peer group still keeps each member to its own paths there.
+/// peer group still keeps each member to its spot there.
 #[tokio::test]
 #[traced_test]
 async fn a_forging_member_never_answers_a_read_of_another_member() {
@@ -394,7 +530,7 @@ async fn a_forging_member_never_answers_a_read_of_another_member() {
     }
 }
 
-/// Members share a path beside the root through a policy grant, and stay kept to their own paths under it.
+/// Members share a path beside the root through a policy grant, and stay kept to their spots under it.
 #[tokio::test]
 #[traced_test]
 async fn members_share_a_path_beside_the_root_through_the_policy() {

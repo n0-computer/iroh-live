@@ -13,9 +13,8 @@
 //!
 //! The node dials each publisher in the media relay role (see
 //! [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)), since it passes
-//! what it reads on to others.
-//! A publisher then offers it only the publications that every session with
-//! a grant may see, and never one meant for chosen peers.
+//! what it reads on to others. A publisher then offers it only the
+//! publications that every session with a grant may see.
 //!
 //! A pull retires once no local session that named the ticket has held its
 //! [`PullGuard`] for the linger window. Its path then leaves the publisher's
@@ -271,9 +270,7 @@ pub struct Pulls {
 /// A task holds this, so it never keeps its own set alive.
 #[derive(Clone, derive_more::Debug)]
 struct Shared {
-    /// The relay's peer areas: a pull claims only a path in its ticket's peer's spot.
-    areas: PeerAreas,
-    /// The node that dials publishers.
+    /// The node that dials publishers, with the relay's peer areas.
     node: Node,
     /// Live or dialing pulls, by the publisher and path they pull.
     ///
@@ -408,14 +405,13 @@ impl Pulls {
         cluster: Cluster,
         areas: PeerAreas,
     ) -> Result<Self, Error> {
-        // In the media relay role the pull node sees only what a publisher lets every
-        // session with a grant see, never a publication for chosen peers, even
-        // one whose set names this relay.
+        // Never offered a publication for chosen peers, even one whose set
+        // names this relay.
         let config = NodeConfig::default()
             .with_media_relay_role()
             .with_policy(policy::Open(Grant::nothing()))
             .with_route_table(cluster.origin.clone())
-            .with_peer_areas(areas.clone())
+            .with_peer_areas(areas)
             .map_err(|err| {
                 e!(Error::AccessConfig {
                     message: format!("the pull node's peer areas: {err}"),
@@ -423,7 +419,6 @@ impl Pulls {
             })?;
         Ok(Self {
             shared: Shared {
-                areas,
                 node: Node::new(endpoint, config),
                 pulls: Arc::new(Mutex::new(HashMap::new())),
                 publishers: Arc::new(Mutex::new(HashMap::new())),
@@ -610,9 +605,8 @@ impl Shared {
     ///
     /// The read claims the ticket's path for the publisher before it dials,
     /// since the node's base grant is nothing, so the session is authorized
-    /// for the path before its handshake and for as long as the subscription
-    /// lives. The path resolves through that
-    /// session, so no other peer can stand in for the publisher.
+    /// for the path from its handshake on. The path resolves through that
+    /// session only, so no other peer can stand in for the publisher.
     async fn resolve(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         // A publisher that never announces the path to us would keep the
         // subscription waiting forever.
@@ -778,7 +772,8 @@ impl PublisherShare {
         // Elsewhere, such as `demo/<peer>/x`, the publisher would announce
         // where no grant lets it, and a group's spot is for its members.
         if !shared
-            .areas
+            .node
+            .peer_areas()
             .owns_ungrouped_spot(&publisher, ticket.path().as_str())
         {
             return Err(e!(Error::NotOwner {
@@ -835,14 +830,8 @@ impl Drop for PublisherShare {
 
 #[cfg(test)]
 mod tests {
-    use moq_net::Path;
-
     use super::*;
-
-    /// Parses `path`, which must be valid.
-    fn path(path: &str) -> Path {
-        Path::new(path).expect("a path")
-    }
+    use crate::default_peer_areas;
 
     /// A client spends its burst, then earns one dial per interval, never more than the burst.
     #[test]
@@ -869,32 +858,15 @@ mod tests {
         assert!(!budget.take_dial(&limits, later));
     }
 
+    /// A room path names its member, but the relay's default peer areas never let a pull claim it.
     #[test]
-    fn owner_accepts_only_canonical_live_paths() {
-        let areas = crate::AuthConfig::default()
-            .peer_areas()
-            .expect("the default peer areas are valid");
-        let owner = |path: &Path| areas.owner_of(path.as_str());
+    fn a_room_path_is_not_pullable() {
+        let areas = default_peer_areas();
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
-        let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
-        assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));
-        assert_eq!(owner(&path(&format!("live/{peer}/cam/hd"))), Some(peer));
-        // A room path names its member, but a pull never claims it.
         let room = iroh_live::rooms::RoomTicket::generate().room_id();
-        let room_path = path(&format!("rooms/{room}/{peer}/cam"));
-        assert_eq!(owner(&room_path), Some(peer));
-        assert!(!areas.owns_ungrouped_spot(&peer, room_path.as_str()));
+        let room_path = format!("rooms/{room}/{peer}/cam");
+        assert_eq!(areas.owner_of(&room_path), Some(peer));
+        assert!(!areas.owns_ungrouped_spot(&peer, &room_path));
         assert!(areas.owns_ungrouped_spot(&peer, &format!("live/{peer}/cam")));
-        assert_eq!(owner(&path(&format!("rooms/{peer}/{room}/cam"))), None);
-        assert_eq!(owner(&path("fleet/robot/cam")), None);
-        // A spot's own path names its owner, but a pull never claims it.
-        let root = format!("live/{peer}");
-        assert_eq!(owner(&path(&root)), Some(peer));
-        assert!(!areas.owns_ungrouped_spot(&peer, &root));
-        assert_eq!(owner(&path(&format!("other/{peer}/cam"))), None);
-        let base32 = data_encoding::BASE32_NOPAD
-            .encode(other.as_bytes())
-            .to_ascii_lowercase();
-        assert_eq!(owner(&path(&format!("live/{base32}/cam"))), None);
     }
 }

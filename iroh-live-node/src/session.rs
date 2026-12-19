@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use moq_net::{Path, broadcast, origin};
+use moq_net::{Path, broadcast};
 use n0_error::e;
 use tracing::info;
 
@@ -102,7 +102,6 @@ impl Session {
 
     /// Waits until the peer serves `path`, and returns the broadcast read over this session.
     ///
-    /// Also returns the view of the route table that the wait watched.
     /// moq-lite-07 identities are claimed text, so the route table cannot
     /// tell the peer's broadcast from another link's copy. A route at the path
     /// only makes the wait ask the peer for a track list over the session.
@@ -114,10 +113,7 @@ impl Session {
     /// before the peer serves the path, [`Error::Unresolved`] if the route
     /// table or the session refuses the path, and [`Error::ShutDown`] once the
     /// node is gone.
-    pub(crate) async fn read(
-        &self,
-        path: &Path,
-    ) -> Result<(origin::Consumer, broadcast::Consumer), Error> {
+    pub(crate) async fn read(&self, path: &Path) -> Result<broadcast::Consumer, Error> {
         let grant = self.grant();
         if !grant.allows_publish(path.as_str()) {
             return Err(Error::not_granted(path.clone(), self.inner.peer, &grant));
@@ -139,7 +135,7 @@ impl Session {
             },
             _ = self.inner.moq.closed() => return Err(e!(Error::NotAnnounced { path })),
         };
-        Ok((view, broadcast))
+        Ok(broadcast)
     }
 
     /// Returns the iroh connection under the session.

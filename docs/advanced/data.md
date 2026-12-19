@@ -86,24 +86,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Frames are bytes, so the format is yours. `ordered()` delivers groups in
-sequence. A reader that falls behind still skips to the newest group and
-reports the groups it gave up on as a gap, so put a self-contained message in
+sequence, and a reader that falls behind still skips to the newest group and
+reports the groups it gave up on as a gap. Put a self-contained message in
 each group when a reader should never wait for old ones.
 
 ## Latest-value state
 
 Some state needs only its newest value, such as a setting or a status.
-`PublishBuilder::build_value` publishes a latest-value JSON track of any `serde`
-type, and `Subscription::value_track` reads it. `latest()` skips to the
-newest value, and a late reader gets the current one at once. The reader
+`PublishBuilder::build_value` publishes a latest-value JSON track of any
+`serde` type, and `Subscription::value_track` reads it. `latest()` skips to
+the newest value, and a late reader gets the current one at once. The reader
 follows the subscription, so it reads on after the publisher restarts.
 
-The `ValueWriter` that `build_value` builds stamps each update with the
-time it is made, in milliseconds, and `update_at` takes a time of your
-choice. The stamp does not reach a remote reader: moq-lite 06 drops frame
-timestamps, so a reader's `at` only orders the values. Put a time in the
-value itself when the reader needs one. Clones of the writer share the
-track, and the last one to drop finishes it:
+The writer stamps each update with the time it is made, in milliseconds, and
+`update_at` takes a time of your choice. A reader sees the stamp as the
+value's `at`. A copy that came over moq-lite-06 or older loses the stamp, and
+its `at` only orders the values, so put a time in the value itself when every
+reader needs one. Clones of the writer share the track, and the last one to
+drop finishes it:
 
 ```rust,no_run
 use iroh_live::{Node, Publication, Subscription, ValueReader, ValueWriter};
@@ -126,37 +126,34 @@ async fn read_latency(subscription: &Subscription) -> Result<(), Box<dyn std::er
 }
 ```
 
-The writer and the reader fail with a `ValueError`, which wraps the moq-json
-error and, as a stack error, also converts with `?` in a function that
-returns an `n0_error::Result`.
+Both fail with a `ValueError`, which wraps the moq-json error and converts
+with `?` into an `n0_error::Result`.
 
-`LocalBroadcast::value_track` puts such a track next to the video and audio,
-and also returns a `ValueWriter`. Create it in the fill closure of
-`PublishBuilder::build_with`, so it exists before anyone can ask for it. In
-that closure, `ValueWriter::new(broadcast, name)` makes a value track without
-media, for several value tracks in one broadcast. `ValueWriter::with_opts`
-takes a `ValueOpts` as well, which sets the track's priority, compression
-and refresh, and the snapshot codec options. With `with_deltas(false)`, each
-update starts a group of its own, so a reader never waits for a newer value
-behind a lost packet. `ValueWriter::from_track` wraps a timed track made
-elsewhere. In a room,
-`room.publish(name)?.build_value(track)` publishes the track to the members and
-`Room::member_values` reads it from each of them, as [Rooms](../guides/rooms.md)
-describes. `iroh_live::json` re-exports moq-json for other typed JSON
-tracks.
+To put value tracks next to others, create them in the fill closure of
+`PublishBuilder::build_with`, so they exist before a reader can ask for them.
+`ValueWriter::new(broadcast, name)` adds one to any broadcast, and
+`LocalBroadcast::value_track` adds one next to the video and audio.
+`ValueWriter::with_opts` takes a `ValueOpts`, which sets the track's
+priority, compression and refresh, and the snapshot codec options. With
+`with_deltas(false)`, each update starts a group of its own, so a new value
+never waits behind a lost packet. `ValueWriter::from_track` wraps a timed
+track made elsewhere, and `iroh_live::json` re-exports moq-json for other
+typed JSON tracks. In a room, `room.publish(name)?.build_value(track)`
+publishes a value track to the members, and `Room::member_values` reads it
+from each of them, as [Rooms](../guides/rooms.md) describes.
 
 ## Without the media crates
 
-The media crates are conveniences over `Node`. A program
-with its own paths or access policy, or with no media at all, uses
-`Node` from `iroh_live::node` (the `iroh-live-node` crate). It gets the same
-sessions, route table and relay links.
+The media crates are conveniences over `Node`. A program with no media can
+depend on `iroh-live-node` alone, which `iroh_live::node` re-exports, and gets
+the same node with the same sessions, route table and relay links.
 
 ### Read a broadcast without media
 
-The default `NodeConfig` lets peers read anything, and a read that names its
-publisher with `.from` admits that one path from it while it reads, so this
-reader needs no policy for `demo/hello`. The publishing side is
+This reader needs no policy: a read that names its publisher with `.from`
+lets the publisher publish that path while the read lives (see
+[Access control](../concepts/access.md#what-goes-into-nodeconfig)). The
+publishing side is
 [`iroh-live/examples/moq_only.rs`](../../iroh-live/examples/moq_only.rs),
 which serves `demo/hello`:
 
@@ -198,11 +195,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `serving_link()` returns the link that serves the subscription now, with a
-`NetworkSample` of its round trip, loss, and the rates bytes arrive and leave
-at. `subscription.session()` returns the direct session that serves it now,
-whose `network_paths()` lists the network paths. Ask the subscription
-each time instead of keeping the session from the dial: when the publisher
-moves to another link, the subscription follows it.
+`NetworkSample` of its round trip, its loss, and the rates at which bytes
+arrive and leave. `subscription.session()` returns the direct session that
+serves it now. Ask the subscription each time instead of keeping the session
+from the dial, since the subscription follows the publisher to another link.
 
 ### The rest of the node
 

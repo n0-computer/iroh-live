@@ -41,18 +41,16 @@ by its ticket, see [Watch in a browser](browsers.md).
 
 `Node::attach_relay` returns a `MediaRelayLink`. Every publication with the
 `Granted` audience, the default of `Node::publish`, is then visible to the
-media relay. One limited with `.audience(Audience::peers(..))` never is. A publisher that does
-not need the media relay's other routes sets `MediaRelayMode::PublishOnly`.
+media relay. One limited with `.audience(Audience::peers(..))` never is. A
+publisher that does not need the media relay's other routes sets
+`MediaRelayMode::PublishOnly`.
 
-A stock `iroh-live-relay` declares the peer areas `live/{peer}` and
-`rooms/{group}/{peer}`, so it accepts a client's pushes there at its spot
-only: `live/<id>/...`, and `rooms/<room id>/<id>/...` in a room its token
-names. Room broadcasts go only to a media relay attached as trusted, see
-[Rooms](../reference/relay.md#rooms) in its reference. A node with another
-home area, set with `NodeConfig::with_home_area`, pushes its named
-broadcasts there only where a token or a public prefix of the media relay
-grants their paths, or where the relay declares that area too with
-`--peer-area`.
+A stock `iroh-live-relay` accepts a client's pushes in its peer areas only at
+the client's spot, `live/<id>/...`, so a node with another home area pushes
+its named broadcasts only where a token or public prefix grants their paths,
+or where the media relay declares that area with `--peer-area`. Room
+broadcasts go only to a media relay attached as trusted, see
+[Rooms](../reference/relay.md#rooms).
 
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};
@@ -69,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let node = Node::new(endpoint.clone(), NodeConfig::default());
-    // Direct viewers still dial in. A relay-only publisher can skip the router
+    // Direct viewers still dial in. A publisher that only pushes can skip the router
     // and close the endpoint itself.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
@@ -95,9 +93,10 @@ a JWT or an rcan chain, which the link presents through
 
 ## Reading from a media relay
 
-A viewer with a media relay attached with the default config reaches a
-broadcast on it with `Via::Relays`, or with the default `Via::Any` to
-also try a direct session with the publisher the path names:
+A viewer with a media relay attached reaches a broadcast on it with
+`Via::Relays`, or with the default `Via::Any` to also try a direct session
+with the publisher the path names, see
+[Reading and `Via`](../advanced/nodes.md#reading-and-via):
 
 ```rust,no_run
 use iroh::EndpointId;

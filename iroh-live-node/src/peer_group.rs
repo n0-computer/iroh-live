@@ -3,13 +3,17 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, PoisonError},
+};
 
 use iroh::EndpointId;
 use moq_ext_access::PeerGroupId;
 use moq_net::{Path, Prefix};
 use n0_error::e;
-use tracing::info;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
 
 use crate::{
     Audience, Error, Node, PublishBuilder, peer_area::spot_path, publish::check_path,
@@ -26,8 +30,7 @@ use crate::{
 /// `rooms/abc/<its id>/...`. No other peer may publish under the root,
 /// whatever the node's policy grants or a read claims.
 /// [`publish`](Self::publish) publishes a broadcast of this node to the
-/// members only, and to the media relays trusted for the root, as described
-/// below.
+/// members only.
 ///
 /// Each member's node creates its own peer group with the same root and
 /// member list. A node trusts the member list it is given, and does not
@@ -36,9 +39,8 @@ use crate::{
 /// [`Node::subscribe`] reads a member's path only over the member's own
 /// session, or over the session of a media relay
 /// [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the root. A
-/// route that another peer or another media relay announced under the root
-/// never serves the read. A trusted media relay is also offered this node's
-/// publications for the peer group, so it can fan them out to a large group.
+/// trusted media relay is also offered this node's publications for the peer
+/// group, so it can fan them out to a large group.
 ///
 /// A peer group is not a MoQ group, which is a run of frames in a track. Peer
 /// groups are experimental.
@@ -52,15 +54,14 @@ use crate::{
 /// ```no_run
 /// # async fn run(endpoint: iroh::Endpoint, members: Vec<iroh::EndpointId>)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// use iroh_live_node::{Node, NodeConfig, PeerArea, PeerAreas, Publication};
+/// use iroh_live_node::{Node, NodeConfig, Publication};
 ///
-/// let areas = PeerAreas::default().with_area("groups/{group}/{peer}".parse()?)?;
-/// let node = Node::new(endpoint, NodeConfig::default().with_peer_areas(areas)?);
+/// let config = NodeConfig::default().with_peer_area("groups/{group}/{peer}".parse()?)?;
+/// let node = Node::new(endpoint, config);
 /// let group = node.peer_group("groups/party")?;
 /// group.set_members(members);
 /// // groups/party/<this node's id>/cam, to the members only.
 /// let _cam: Publication = group.publish("cam").build()?;
-/// # let _ = PeerArea::default();
 /// # Ok(())
 /// # }
 /// ```
@@ -81,9 +82,14 @@ pub(crate) struct PeerGroupInner {
 
 impl Drop for PeerGroupInner {
     fn drop(&mut self) {
-        let Ok(mut state) = self.node.shared.state.lock() else {
-            return;
-        };
+        // A panic elsewhere may have poisoned the lock. Remove the peer group
+        // anyway, or its members would keep their spots and reads.
+        let mut state = self
+            .node
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         state.remove_peer_group(self.id);
     }
 }
@@ -110,15 +116,23 @@ impl PeerGroup {
             .into_iter()
             .filter(|member| *member != shared.id)
             .collect();
-        let mut state = shared.state.lock().expect("poisoned");
-        state.set_peer_group_members(self.inner.id, members);
+        match shared.state.lock() {
+            Ok(mut state) => state.set_peer_group_members(self.inner.id, members),
+            // A panic elsewhere poisoned the lock. End the peer group rather
+            // than leave the old members their spots and reads.
+            Err(poisoned) => {
+                warn!(root = %self.inner.root, "peer group ended after a poisoned lock");
+                poisoned.into_inner().remove_peer_group(self.inner.id);
+            }
+        }
     }
 
     /// Returns a builder that publishes this node's broadcast `name` to the members only.
     ///
-    /// The broadcast goes to `<root>/<this node's id>/<name>`. A media relay
-    /// sees it only if it is
-    /// [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the root.
+    /// The broadcast goes to `<root>/<this node's id>/<name>`, and takes no
+    /// other [audience](PublishBuilder::audience). A media relay sees it only
+    /// if it is [trusted](crate::MediaRelayConfig::with_trusted_prefix) for
+    /// the root.
     pub fn publish(&self, name: &str) -> PublishBuilder<'_> {
         self.inner.node.publish(name).in_peer_group(self)
     }
@@ -192,6 +206,7 @@ pub(crate) fn create(node: &Node, root: Path) -> Result<PeerGroup, Error> {
         prefix,
         group: Arc::downgrade(&inner),
         members: BTreeSet::new(),
+        ended: CancellationToken::new(),
     };
     state.add_peer_group(id, entry);
     info!(%root, "peer group created");

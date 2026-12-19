@@ -53,12 +53,11 @@ group and room broadcasts go only to a media relay attached as trusted, see
 
 A media relay reads the media it forwards. Send a broadcast to one only if
 you trust whoever runs it, and only if it keeps each publisher to its own
-paths. The `iroh-live-relay` server needs an access setting to start. With
-`--auth-open` it is *open*: anyone who reaches it reads every broadcast on
-it. Any other `--auth-*` or `--rcan-*` flag makes it *private*. A session with a valid token, a JWT or, for iroh clients, an rcan
-capability chain, then gets what the token grants. A session without one
-gets the public prefixes, or nothing. Read
-[Run a media relay](../guides/run-relay.md) before you expose one.
+spot. `iroh-live-relay` needs an access setting to start. It is *open* with
+`--auth-open`, and anyone who reaches it reads every broadcast. Otherwise it is *private*: a session with a valid
+token gets what the token grants, and one without gets the public prefixes
+or nothing. Read [Run a media relay](../guides/run-relay.md) before you
+expose one.
 
 ## Where to go next
 

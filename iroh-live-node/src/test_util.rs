@@ -15,8 +15,9 @@ use iroh::{
     protocol::{Router, RouterBuilder},
 };
 use moq_net::{Path, Prefix, Prefixes, announce};
+use n0_watcher::Watcher as _;
 
-use crate::{Error, Grant, Node, NodeConfig, PeerArea, policy::Open};
+use crate::{Error, Grant, Node, NodeConfig, PeerArea, Session, policy::Open};
 
 /// The default bound of [`step`] and [`eventually`].
 ///
@@ -132,6 +133,27 @@ pub async fn routed(node: &Node, path: &str) {
     .await;
 }
 
+/// Waits until `node` holds a session with `peer`, and returns it.
+///
+/// Waits without a bound. Wrap it in [`step`].
+///
+/// # Panics
+///
+/// Panics if the watcher of `node`'s sessions disconnects first.
+pub async fn session_with(node: &Node, peer: EndpointId) -> Session {
+    let mut sessions = node.sessions();
+    loop {
+        if let Some(session) = sessions
+            .get()
+            .into_iter()
+            .find(|session| session.peer() == peer)
+        {
+            return session;
+        }
+        sessions.updated().await.expect("the node is alive");
+    }
+}
+
 /// A node mounted on a router, on an [`endpoint`].
 #[derive(Debug)]
 pub struct TestNode {
@@ -202,14 +224,9 @@ impl TestNode {
 #[must_use]
 pub fn with_groups(config: NodeConfig) -> NodeConfig {
     let groups = PeerArea::per_group("groups".parse().expect("a prefix"));
-    let areas = config
-        .peer_areas
-        .clone()
-        .with_area(groups)
-        .expect("groups lies apart from the other peer areas");
     config
-        .with_peer_areas(areas)
-        .expect("the home area stays declared")
+        .with_peer_area(groups)
+        .expect("groups lies apart from the other peer areas")
 }
 
 /// A claim that [`claim`] took, which lets its peer publish its path until it drops.

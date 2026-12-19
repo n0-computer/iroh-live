@@ -15,7 +15,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use iroh::EndpointId;
 pub(crate) use iroh_live_node::test_util::{
-    TIMEOUT, TestNode, announced, announcement, endpoint, eventually, retracted, routed, step,
+    TIMEOUT, TestNode, announced, announcement, endpoint, eventually, retracted, routed,
+    session_with, step,
 };
 use iroh_live_node::{
     Audience, Error, Grant, Node, NodeConfig, Publication, Session,
@@ -218,23 +219,6 @@ pub(crate) async fn stays_pending<T: std::fmt::Debug>(
 ) {
     if let Ok(done) = tokio::time::timeout(window, future).await {
         panic!("{what}: {done:?}");
-    }
-}
-
-/// Waits until `node` holds a session with `peer`, and returns it.
-///
-/// Waits without a bound. Wrap it in [`step`].
-pub(crate) async fn session_with(node: &Node, peer: EndpointId) -> Session {
-    let mut sessions = node.sessions();
-    loop {
-        if let Some(session) = sessions
-            .get()
-            .into_iter()
-            .find(|session| session.peer() == peer)
-        {
-            return session;
-        }
-        sessions.updated().await.expect("the node is alive");
     }
 }
 

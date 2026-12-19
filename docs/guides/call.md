@@ -15,7 +15,8 @@ irl call <TICKET>    # on the other machine
 # use iroh_live::{Node, calls::CallService, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
 # async fn run(node: &Node) -> Result<(), Box<dyn std::error::Error>> {
 // A caller rings by publishing its side into the node, which the service
-// lets each peer do while it runs. `calls.side()` is this side, which only the peer in a call reads.
+// lets each peer do while it runs. `calls.side()` is this side, which only
+// the peer in a call reads.
 let calls: CallService<LocalBroadcast> = CallService::new(node)?;
 println!("call me: {}", calls.ticket());
 let peer = calls.next_ring().await.ok_or("the call service ended")?;
@@ -40,10 +41,11 @@ call. Every capture flag of `irl publish` applies to what this side sends.
 
 `CallService::new` publishes this side at `live/<endpoint id>/call`, visible to
 nobody until a call. A caller rings this node by publishing its side into
-it, at the caller's spot. A node takes only what it reads from a peer,
-so while the service runs, it reads that path from every peer with a
-session. The read waits for the side, and ends with the session. Dropping
-the service ends the reads, and no peer can ring the node any more.
+it, at the caller's spot. A node takes only what it reads from a peer, so
+while the service runs, it reads that path over every session it has
+(`SubscribeBuilder::over`). The read waits for the side, and ends with the
+session. Dropping the service ends the reads, and no peer can ring the node
+any more.
 `CallService::call(peer)` rings the peer and waits until it answers, with no
 time limit, so bound it with a timeout. Two peers that ring each other at once
 get one `Call` on each side.
@@ -103,9 +105,17 @@ cancellation.
 
 ## Answering
 
-A node learns that a peer rings when the peer's `call` path appears in its
-route table. `CallService::next_ring()` waits for the first peer that rings, as in
-the program above, and `CallService::ringing()` watches every peer that rings now,
+A peer rings while its side holds a ring for this node in the track
+`rings/<this node's id>`, a new random number for every call, so a peer that
+hangs up and calls again at once rings again. No listing names the track, but
+any peer shown a side can ask for the track of an id it knows, and can tell
+when that side's node rang that peer. Each value carries the time it was
+written, so the reader learns when the node last rang, answered or gave up on
+the peer, sees each later ring as it happens, and may learn when the earlier
+ones started and ended, for as long as the peer has a call or a session with
+the node.
+`CallService::next_ring()` waits for the first peer that rings, as in the
+program above, and `CallService::ringing()` watches every peer that rings now,
 for a list to pick from. `CallService::answer(peer)` takes one of their calls.
 `CallService::ticket()` names this side, as text or a QR code for the caller.
 

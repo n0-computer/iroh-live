@@ -7,10 +7,11 @@ catalog, picks the rendition the link can carry, switches renditions without a
 blank picture, and keeps audio and video in step.
 
 It does not depend on iroh or on a publisher. A transport builds a
-`RemoteBroadcast` from a `moq_net::broadcast::Consumer` (`from_consumer`) or from
-a stream of the consumers that serve the broadcast in turn (`from_consumers`),
-and attaches its view of the link with `set_network`. A broadcast announced before its catalog track exists
-is read once the catalog appears.
+`RemoteBroadcast` from a `moq_net::broadcast::Consumer` (`from_consumer`) or
+from a stream of the consumers that serve the broadcast in turn
+(`from_consumers`), and attaches its view of the link with `set_network`. A
+broadcast announced before its catalog track exists is read once the catalog
+appears.
 
 ```rust,no_run
 use moq_ext_player::{PlayerConfig, RemoteBroadcast};
@@ -38,5 +39,6 @@ A broadcast published in the same process is read the same way: pass
 
 ## Feature flags
 
-No feature is on by default. Without one, the crate decodes, but cannot play
-sound or draw. [Cargo features](../docs/reference/features.md) lists them.
+Only `openh264` is on by default, so the crate decodes H.264 in software
+where no hardware decoder opens, but cannot play sound or draw.
+[Cargo features](../docs/reference/features.md) lists the others.

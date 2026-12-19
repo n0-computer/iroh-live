@@ -377,15 +377,12 @@ fn report(state: &watch::Sender<ScanState>, ctx: &egui::Context, next: ScanState
 
 #[cfg(test)]
 mod tests {
-    use iroh_live::PeerArea;
 
     use super::*;
 
     #[test]
     fn a_held_off_ticket_is_skipped_until_its_wait_runs_out() {
-        let ticket = PeerArea::default()
-            .ticket_for(iroh::SecretKey::generate().public(), "hello")
-            .expect("a valid broadcast name");
+        let ticket = crate::test_ticket("hello");
         let skip = Skip {
             ticket: ticket.clone(),
             until: Instant::now() + Duration::from_secs(60),
@@ -402,12 +399,8 @@ mod tests {
 
     #[test]
     fn a_different_ticket_is_never_held_off() {
-        let refused = PeerArea::default()
-            .ticket_for(iroh::SecretKey::generate().public(), "hello")
-            .expect("a valid broadcast name");
-        let other = PeerArea::default()
-            .ticket_for(iroh::SecretKey::generate().public(), "hello")
-            .expect("a valid broadcast name");
+        let refused = crate::test_ticket("hello");
+        let other = crate::test_ticket("hello");
         let skip = Skip {
             ticket: refused,
             until: Instant::now() + Duration::from_secs(60),

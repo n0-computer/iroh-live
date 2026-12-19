@@ -64,15 +64,10 @@ impl RoomMember {
 /// Whether this node has a direct session with a room member.
 ///
 /// Gossip lists a member until its lease runs out, about two minutes after
-/// its last renewal. A member that vanishes without [`Room::leave`] stays
-/// listed for that long. This node's sessions tell sooner: a member turns
-/// [`Disconnected`](Self::Disconnected) once its last direct session closes.
-///
-/// Only direct sessions count, dialed or accepted, as [`Node::sessions`]
-/// lists them. The room's gossip connections do not count, and neither does
-/// a route through a media relay. A member that had no direct session with this
-/// node while listed is [`Unknown`](Self::Unknown). It may be present or
-/// gone, and only its lease tells which.
+/// its last renewal, so a member that vanishes without [`Room::leave`] stays
+/// listed that long. This node's direct sessions, as [`Node::sessions`] lists
+/// them, tell sooner. The room's gossip connections and routes through a
+/// media relay do not count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MemberConnection {
     /// This node has not had a direct session with the member since it was listed.
@@ -209,12 +204,11 @@ impl Room {
     /// [`Publication`](iroh_live_node::Publication) that the builder returns
     /// lives. They read a broadcast built with
     /// [`build_value`](PublishBuilder::build_value) with
-    /// [`member_values`](Self::member_values).
-    ///
-    /// A media relay the node trusts with the room, as the
-    /// [crate docs](crate) describe, receives the broadcast too. It serves the
-    /// broadcast to every client its operator lets read the room, which need
-    /// not be the members only.
+    /// [`member_values`](Self::member_values). The builder takes no other
+    /// [audience](PublishBuilder::audience): building then fails with
+    /// [`PeerGroupMismatch`](iroh_live_node::Error::PeerGroupMismatch). A
+    /// media relay the node trusts with the room, as the [crate docs](crate)
+    /// describe, receives the broadcast too.
     ///
     /// # Errors
     ///
@@ -300,9 +294,8 @@ impl Room {
     /// Idempotent. Not cancellation safe: call it again to finish.
     ///
     /// A room publication this node keeps alive reaches nobody after the
-    /// leave, and reaches the members of a later join of the same room, and
-    /// the media relays trusted under its root, again. Unpublish or drop it to
-    /// end it.
+    /// leave, and the members of a later join of the same room again.
+    /// Unpublish or drop it to end it.
     pub async fn leave(&self) {
         self.inner.leave().await;
     }

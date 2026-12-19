@@ -26,7 +26,7 @@ lies in the publisher's own spot or outside the node's peer areas. So two defaul
 nodes read each other, and a peer announces nothing into a node that the
 node does not read, unless the policy grants more. That added path is a
 *claim*: a node holds at most 64 claimed paths, and 16 KiB of them, per
-peer.
+peer. A `Via::Relays` read reads from no publisher, so it claims nothing.
 
 "Read everything" means every publication with the default audience. A
 broadcast that should reach only some peers uses an audience, below.
@@ -49,13 +49,9 @@ let config = NodeConfig::default()
 ```
 
 The node then cuts every grant to the peer's spots in its
-[peer areas](paths.md#peer-areas-and-spots), `live/<id>` by default. Inside a
-peer area a peer publishes only at its spot, whatever the policy or a claim
-grants. A grant of an area's root, `Grant::publish_under("live")`, lets each
-peer publish at its spot there. A grant prefix above a peer area, such as the
-empty prefix of `Grant::everything()`, is refused with the session, since a
-prefix set cannot leave the other peers' spots out. To let peers publish
-elsewhere, grant prefixes beside the areas, such as `studio`.
+[peer areas](paths.md#peer-areas-and-spots), `live/<id>` by default, whatever
+the policy or a claim grants, and refuses a session whose grant publishes
+above a peer area.
 
 The node's [peer groups](peer-groups.md) add to what the policy grants. A
 member reads under its peer group's root and publishes at its spot there on
@@ -72,13 +68,11 @@ narrows it for one broadcast:
 - `Audience::Granted`, the default, reaches every session whose grant covers
   the path, attached media relays included.
 - `Audience::Peers(set)` reaches only the peers in the set, and never a
-  media relay. The builder's `.audience(Audience::peers(peers))` sets one, and
-  `Publication::set_audience` changes it, as calls do. An iroh-live media relay pulls in the
-  media relay role, and a publisher on this version never offers a session
-  in that role a `Peers` publication. Still, do not put a media relay's endpoint id in the
-  set: another media relay may dial the publisher as an ordinary peer, or reach
-  an older publisher, and then serve the broadcast to every session it
-  admits.
+  media relay. The builder's `.audience(Audience::peers(peers))` sets one,
+  and `Publication::set_audience` changes it, as calls do. Do not put a
+  media relay's endpoint id in the set: a media relay that dials the
+  publisher as an ordinary peer would serve the broadcast to every session
+  it admits.
 - `Audience::PeerGroup`, from `PeerGroup::publish`, reaches the members
   of a peer group, and never a media relay. Peer groups are experimental,
   see [Peer groups](peer-groups.md).
@@ -117,9 +111,10 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   only token holders and its public area when it is private.
 - A read with a publisher takes the publisher's own sessions and the media
   relays trusted for its path, `live` by default and any prefix named with
-  `MediaRelayConfig::with_trusted_prefix`. `Via::Direct` takes the
+  `MediaRelayConfig::with_trusted_prefix`, and `Via::Direct` takes the
   publisher's sessions only. An untrusted media relay's announcements in an
-  ungrouped peer area never enter the route table.
+  ungrouped peer area never enter the route table, see
+  [Nodes, sessions and routes](../advanced/nodes.md#reading-and-via).
 - A broadcast ticket is not a secret. A room ticket is: anyone who has it
   can join and read the room.
 - A JWT is a bearer token: anyone who holds it may use it. An rcan chain

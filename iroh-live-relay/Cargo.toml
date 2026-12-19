@@ -35,7 +35,6 @@ n0-error = { version = "1.0.3", features = ["anyhow"] }
 n0-future = "0.3.2"
 # Watching the pull node's sessions, to close one whose last pull retired.
 n0-watcher = "1.0.1"
-data-encoding = "2.11.1"
 axum = { version = "0.8.9", features = ["tokio"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"
@@ -77,7 +76,6 @@ iroh = { workspace = true }
 # The tests publish and play real media through the relay, in software.
 iroh-live = { workspace = true, features = ["media", "rooms", "openh264"] }
 n0-watcher = "1.0.1"
-data-encoding = "2.11.1"
 serial_test = "4"
 # Scratch directories for key and revocation files.
 tempfile = "3"

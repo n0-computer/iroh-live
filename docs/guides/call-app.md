@@ -15,7 +15,7 @@ feature:
 ```toml
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
-iroh = "1.6"
+iroh = "1.7"
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full", "aec"] }
 moq-ext-egui = { git = "https://github.com/n0-computer/iroh-live" }
 tokio = { version = "1", features = ["full"] }
@@ -262,13 +262,10 @@ impl eframe::App for App {
 
 ## How it works
 
-**The side.** `CallService::new` publishes this node's side of a call at
-`live/<endpoint id>/call`, visible to nobody, and keeps it published while
-the service lives. `calls.side()` returns it as a `LocalBroadcast`. The peer
-rings this node by publishing its side into it, at the peer's spot.
-While the service runs, it reads that path from every peer with a session,
-which lets the peer publish there. One side serves every call in
-turn, so the camera and the preview keep running between calls.
+**The side.** `CallService::new` publishes this node's side of a call, and
+`calls.side()` returns it as a `LocalBroadcast`. One side serves every call
+in turn, so the camera and the preview keep running between calls.
+[Make a one-to-one call](call.md#from-rust) explains how a peer rings.
 `MediaSpec::camera()` opens the default camera and microphone, and
 `LocalBroadcast::video_source()` hands the camera back for the preview.
 

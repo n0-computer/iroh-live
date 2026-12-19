@@ -445,7 +445,7 @@ impl Actor {
         state.add_link(
             link,
             LinkEntry {
-                role: LinkState::Direct {
+                state: LinkState::Direct {
                     peer,
                     media_relay_role,
                     authorized: (!stale).then(|| Authorized::new(grant.clone())),

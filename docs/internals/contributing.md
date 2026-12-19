@@ -35,11 +35,10 @@ This page points a contributor at the rest. Issues go in the
 No `moq-ext-*` crate depends on iroh, so each could move upstream into moq,
 the UI crate `moq-ext-egui` included. `moq-ext-player` and
 `moq-ext-publisher` do not depend on each other. A transport publishes a
-`LocalBroadcast` by reading it through `moq_net::Consume`. It builds a
+`LocalBroadcast` by reading it through `moq_net::Consume`, and builds a
 `RemoteBroadcast` from the broadcasts a subscription yields, with
-`from_consumers`. `iroh-live-rooms`
-has no media dependency. `iroh-live` depends on both sides and is the only
-crate that joins them.
+`from_consumers`. `iroh-live-rooms` has no media dependency. `iroh-live`
+depends on both sides and is the only crate that joins them.
 
 Upstream covers one publisher with one rendition, and one subscriber that
 takes what it is given. The `moq-ext-*` crates add three things on top.

@@ -9,7 +9,8 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{Subscription, json::Timed};
-use n0_future::task::AbortOnDropHandle;
+use moq_net::broadcast;
+use n0_future::{Stream, StreamExt, boxed::BoxStream, task::AbortOnDropHandle};
 use n0_watcher::{Direct, Watcher};
 use serde::de::DeserializeOwned;
 use tokio::{sync::mpsc, time::Instant};
@@ -287,6 +288,53 @@ impl MemberSubscriptions {
                 }
             }
         }
+    }
+
+    /// Returns the broadcasts of each subscription in turn, each with the subscription it came from.
+    ///
+    /// Yields every broadcast a subscription moves to, such as one over
+    /// another session, then those of the next subscription. Ends once the
+    /// subscriptions end, even while the current one is still open.
+    pub fn broadcasts(
+        self,
+    ) -> impl Stream<Item = (Subscription, broadcast::Consumer)> + Send + Unpin + 'static {
+        let subscriptions: BoxStream<Subscription> = Box::pin(n0_future::stream::unfold(
+            self,
+            |mut subscriptions| async move {
+                let subscription = subscriptions.next().await?;
+                Some((subscription, subscriptions))
+            },
+        ));
+        let current: Option<(Subscription, BoxStream<broadcast::Consumer>)> = None;
+        Box::pin(n0_future::stream::unfold(
+            (subscriptions, current),
+            |(mut subscriptions, mut current)| async move {
+                loop {
+                    let broadcast = async {
+                        match current.as_mut() {
+                            Some((_, broadcasts)) => broadcasts.next().await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        // `next` yields the next subscription only once the
+                        // current one has closed.
+                        subscription = subscriptions.next() => {
+                            let subscription = subscription?;
+                            let broadcasts = Box::pin(subscription.broadcasts());
+                            current = Some((subscription, broadcasts));
+                        }
+                        broadcast = broadcast => match (broadcast, &current) {
+                            (Some(broadcast), Some((subscription, _))) => {
+                                let item = (subscription.clone(), broadcast);
+                                return Some((item, (subscriptions, current)));
+                            }
+                            _ => current = None,
+                        },
+                    }
+                }
+            },
+        ))
     }
 
     /// Waits until the member lists the name, and returns `false` once the subscriptions end instead.

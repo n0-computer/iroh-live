@@ -529,7 +529,7 @@ impl QrPixels {
 
 #[cfg(test)]
 mod tests {
-    use iroh_live::{BroadcastTicket, PeerArea};
+    use iroh_live::BroadcastTicket;
 
     use super::{QR_QUIET, QrPixels};
 
@@ -561,10 +561,7 @@ mod tests {
     /// A rendered ticket decodes back to the same ticket.
     #[test]
     fn a_call_ticket_survives_the_round_trip_through_the_rendered_code() {
-        let id = iroh::SecretKey::generate().public();
-        let ticket = PeerArea::default()
-            .ticket_for(id, "call")
-            .expect("a valid broadcast name");
+        let ticket = crate::test_ticket(iroh_live::calls::CALL);
         let pixels = QrPixels::render(&ticket.to_string()).expect("a ticket fits in a QR code");
         let text = decode(&upscale(&pixels)).expect("the code is there to be found");
         assert_eq!(

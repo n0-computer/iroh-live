@@ -1,7 +1,7 @@
 //! A node with rooms, set up in one call.
 
 use iroh::{Endpoint, protocol::Router};
-use iroh_live_node::{EndpointConfig, EndpointError, Node, NodeConfig, PeerAreas};
+use iroh_live_node::{EndpointConfig, EndpointError, Node, NodeConfig};
 use iroh_live_rooms::RoomService;
 use tracing::warn;
 
@@ -62,12 +62,9 @@ impl RoomsNode {
     /// Panics when called outside a Tokio runtime.
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
-        let areas = PeerAreas::default()
-            .with_area(RoomService::peer_area())
-            .expect("rooms lies apart from live");
         let config = NodeConfig::default()
-            .with_peer_areas(areas)
-            .expect("the declarations keep live");
+            .with_peer_area(RoomService::peer_area())
+            .expect("rooms lies apart from live");
         let node = Node::new(endpoint.clone(), config);
         let rooms = RoomService::new(&node).expect("the node declares the rooms area");
         let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();

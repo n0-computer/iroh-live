@@ -159,7 +159,6 @@ pub(crate) fn exit_at_once(code: i32) -> ! {
 pub(crate) struct Teardown {
     node: SharedNode,
     room: Option<Room>,
-    broadcast: Option<LocalBroadcast>,
     /// Keeps the broadcast published until the teardown runs.
     publication: Option<Publication<LocalBroadcast>>,
     /// Keeps the call service, and its call side, until the teardown runs.
@@ -172,7 +171,6 @@ impl Teardown {
         Self {
             node,
             room: None,
-            broadcast: None,
             publication: None,
             call_service: None,
         }
@@ -186,14 +184,12 @@ impl Teardown {
 
     /// Keeps `calls` until the teardown, which closes its call side before the node.
     pub(crate) fn with_call_service(mut self, calls: CallService<LocalBroadcast>) -> Self {
-        self.broadcast = Some(calls.side().clone());
         self.call_service = Some(calls);
         self
     }
 
     /// Keeps `publication` published until the teardown, which closes its broadcast before the node.
     pub(crate) fn with_publication(mut self, publication: Publication<LocalBroadcast>) -> Self {
-        self.broadcast = Some(publication.broadcast().clone());
         self.publication = Some(publication);
         self
     }
@@ -208,7 +204,9 @@ impl Teardown {
             step("leaving the room");
             room.leave().await;
         }
-        if let Some(broadcast) = &self.broadcast {
+        let broadcast = (self.publication.as_ref().map(Publication::broadcast))
+            .or_else(|| self.call_service.as_ref().map(CallService::side));
+        if let Some(broadcast) = broadcast {
             step("closing the broadcast");
             broadcast.close();
             broadcast.closed().await;

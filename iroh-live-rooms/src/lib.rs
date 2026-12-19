@@ -63,29 +63,22 @@
 //!
 //! A member's broadcast `cam` lives at the path
 //! `rooms/<room id>/<member id>/cam`. The [`RoomId`] is derived from the
-//! ticket's secret, and reveals neither the secret nor the gossip topic. The
-//! room keeps a [`PeerGroup`] at `rooms/<room id>` whose members are the room's
-//! members. The peer group shows each room broadcast to the members only,
-//! unless a trusted media relay is attached as described below. The node
-//! declares the peer area `rooms/{group}/{peer}`, [`RoomService::peer_area`],
-//! in which each room is a group: a member publishes only at its spot
-//! `rooms/<room id>/<member id>`, so no member can pose as another, and a peer
-//! outside the room publishes nothing there. A member that leaves loses
-//! access to the paths at once. [`RoomService::new`] fails on a node without
-//! the declaration.
+//! ticket's secret, and reveals neither the secret nor the gossip topic. Each
+//! room keeps a [`PeerGroup`] at `rooms/<room id>` whose members are the
+//! room's members, on the peer area [`RoomService::peer_area`] that
+//! [`RoomService::new`] requires. So a room broadcast reaches the members
+//! only, a member publishes only at its spot `rooms/<room id>/<member id>`,
+//! and a member that leaves loses access to the paths at once.
 //!
 //! [`Room::subscribe`] reads a member's broadcast over a direct session with
 //! that member. A large room can use a media relay instead: a server that
 //! receives each broadcast once and sends it on to every member. Attach it
-//! with [`MediaRelayConfig::with_trusted_prefix`] and [`RoomId::prefix`]. The
-//! node then sends its room broadcasts to the media relay, and reads the other
-//! members' broadcasts through it, only those of members. Trust a media relay
-//! this way only if it lets each client publish at that client's spot and
-//! nowhere else.
-//! `iroh-live-relay` does so while every client it lets publish under
-//! `rooms/` is an identified client, one that connects over iroh with its
-//! endpoint id. The media relay serves the room to every client its operator
-//! lets read it, which need not be the members only.
+//! with [`MediaRelayConfig::with_trusted_prefix`] and [`RoomId::prefix`], and
+//! the node sends its room broadcasts to the media relay and reads the
+//! members' broadcasts through it. Trust a media relay this way only if it
+//! lets each client publish at that client's spot and nowhere else, as
+//! `iroh-live-relay` does. The media relay serves the room to every client
+//! its operator lets read it, which need not be the members only.
 //!
 //! A member can end a broadcast and publish it again, or briefly drop this
 //! node from its membership, without a change in [`RoomState`]. So watch each

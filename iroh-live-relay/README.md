@@ -21,9 +21,9 @@ session, which suits a media relay on your own machine only.
 
 The media relay needs an access setting, and refuses to start without one.
 `--auth-open` makes it open: anyone may connect and read every broadcast on
-it, and it says so at startup. Any other `--auth-*` or `--rcan-*` flag makes
-it private, so only token holders read, and sessions without a token get only
-the `--auth-public-*` prefixes. Read
+it, and it says so at startup. Any other `--auth-*` or `--rcan-*` flag,
+`--auth-open-pulls` aside, makes it private, so only token holders read, and
+sessions without a token get only the `--auth-public-*` prefixes. Read
 [Run a media relay](../docs/guides/run-relay.md) before you expose a
 media relay.
 

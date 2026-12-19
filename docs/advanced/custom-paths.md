@@ -43,10 +43,9 @@ with `Error::InvalidName`, so `node.publish("live/studio")` never lands at
 
 `NodeConfig::with_peer_areas` declares the node's peer areas, and
 `NodeConfig::with_home_area` moves the home area, where `publish(name)`,
-`path_for`, `ticket_for` and calls place names. Inside each declared area a
-peer publishes into this node only at its spot, whatever the policy grants,
-and a policy grant above an area, such as the empty prefix, is refused.
-Declarations may not overlap, and the home area is always declared.
+`path_for`, `ticket_for` and calls place names. The node cuts every grant to
+its [peer areas](../concepts/paths.md#peer-areas-and-spots). Declarations may
+not overlap, and the home area is always declared.
 
 ```rust,no_run
 # use iroh_live::{NodeConfig, PeerAreas};
@@ -115,14 +114,14 @@ audience leaves it out.
 To place one publication in another area, on a node that keeps `live` as its
 home, publish at its path:
 `node.publish_at(PeerArea::new("stage".parse()?).path_for(node.id(), "cam")?)`.
-A reader that declares `stage/{peer}` too keeps other peers out of that spot;
-one that does not reads `stage/...` as a path outside its peer areas, where
-its grant and its reads decide who may publish.
+A reader that declares `stage/{peer}` too keeps other peers out of that
+spot. One that does not reads `stage/...` as a path outside its peer areas,
+where its grant and its reads decide who may publish.
 
-A node that reads a peer area through a media relay trusts the relay for it
-with `MediaRelayConfig::with_trusted_prefix`, and the relay has to declare the
-same area: for iroh-live-relay, `--peer-area stage/{peer}`. A relay is trusted
-for `live` by default.
+A node that reads a peer area through a media relay trusts the media relay
+for it with `MediaRelayConfig::with_trusted_prefix`, and the media relay has
+to declare the same area: for iroh-live-relay, `--peer-area stage/{peer}`.
+A media relay is trusted for `live` by default.
 
 ## A token space
 
@@ -145,9 +144,6 @@ let cam: Publication<LocalBroadcast> = device.publish_at("spaces/alice/bob/cam")
 `.audience(Audience::peers(set))` sets the audience when publishing, and
 `Publication::set_audience` replaces it on a running publication. A peer
 taken out of the set loses the path at once.
-
-`PublishBuilder::build_with(fill)` fills the broadcast before it is
-announced, so a reader never sees it empty.
 
 ## Where to go next
 

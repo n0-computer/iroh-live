@@ -12,7 +12,7 @@ subscription, and `Subscription::closed` asks the table again for any other.
 `Node::subscribe(path)` returns a builder that dials the path's owner, and
 its `Via` says which routes may serve the path: the publisher's sessions and
 trusted media relays, only the publisher's own sessions (`Via::Direct`), or
-only media relays (`Via::Relays`).
+only trusted media relays (`Via::Relays`).
 `Node::publish(name)` returns a builder, and the `Publication` it builds stays
 published while any clone of it lives. `build_value` publishes a latest-value
 JSON track that `Subscription::value_track` reads, and its `ValueWriter`
@@ -54,18 +54,18 @@ let consumer = subscription.broadcast();
 
 ## Who sees what
 
-A publication's `Audience` says who sees it: `Granted`, a watched set of
-`Peers`, or the members of a peer group, a member list on a group's peer
-area (`Node::peer_group`). A session's `Grant` says what the peer may subscribe to and publish,
-as moq-auth's path prefixes. `Audience` and `Grant` come from
+A publication's `Audience` says who sees it: `Granted`, a set of `Peers`, or
+the members of a peer group, a member list on a group's peer area
+(`Node::peer_group`). A session's `Grant` says what the peer may subscribe
+to and publish, as moq-auth's path prefixes. `Audience` and `Grant` come from
 [`moq-ext-access`](../moq-ext-access). The node's policy
 (`NodeConfig::with_policy`) gives each peer its grant, and without one a peer
 may read anything and publish nothing. The node then cuts every grant to its
 peer areas (`NodeConfig::with_peer_areas`): inside a peer area, `live/{peer}`
 by default, a peer publishes only at its spot, `live/<endpoint id>/...`, so
-no peer can stand in for another, and a grant above a peer area is refused.
-Beyond its grant, a peer publishes only the paths the node reads from it, for
-as long as it reads, so two nodes on the default config read each other.
+no peer can stand in for another. Beyond its grant, a peer publishes only the
+paths the node reads from it, so two nodes on the default config read each
+other.
 
 moq enforces it on each live session: the node authorizes every session, dialed
 or accepted, for exactly the publications whose audience includes its peer, and
@@ -120,9 +120,8 @@ may publish anywhere, a peer can publish `live/<victim>/cam`, so trust only
 media relays that keep each publisher to its own spot, as `iroh-live-relay`
 does. An untrusted media relay's announcements in an ungrouped peer area
 never enter the route table, and a read with a publisher never takes one. A
-reader that trusts no media relay subscribes with `Via::Direct`. Under a peer
-group's root every read goes over a member's session or that of a media relay
-trusted for that root, and only such a media relay sees the peer group's
+reader that trusts no media relay subscribes with `Via::Direct`. Only a
+media relay trusted for a group's peer area sees the peer group's
 publications.
 
 ## Links
