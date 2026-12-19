@@ -852,6 +852,59 @@ async fn audio_decodes_without_a_speaker() {
     assert!(audio.peak > 0.3, "{}", audio.peak);
 }
 
+/// The decoded audio reaches an `AudioFrames` reader, with its format and rising timestamps.
+#[tokio::test]
+async fn the_decoded_audio_reaches_an_audio_frames_reader() {
+    let broadcast = LocalBroadcast::new();
+    broadcast
+        .set_audio(
+            AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
+            AudioEncoding::voice(),
+        )
+        .expect("a valid encoding");
+    let player = RemoteBroadcast::from_local(&broadcast)
+        .play(PlayerConfig::default().with_audio(AudioMode::Decode))
+        .expect("valid");
+    let mut audio = player.audio_frames();
+    let mut previous = None;
+    let mut peak = 0f32;
+    for _ in 0..10 {
+        let frame = tokio::time::timeout(TIMEOUT, audio.next())
+            .await
+            .expect("an audio frame")
+            .expect("the player is alive");
+        assert!(frame.format.sample_rate > 0);
+        assert!(!frame.samples.is_empty());
+        assert!(!frame.duration().is_zero());
+        assert!(previous.is_none_or(|previous| frame.timestamp > previous));
+        previous = Some(frame.timestamp);
+        peak = frame
+            .samples
+            .iter()
+            .fold(peak, |peak, sample| peak.max(sample.abs()));
+    }
+    assert!(
+        peak > 0.01,
+        "a 440 Hz tone decoded as silence (peak {peak})"
+    );
+    drop(player);
+    // The handle still returns what was decoded before the drop, at most its
+    // one-second backlog, and then ends.
+    let leftover = tokio::time::timeout(TIMEOUT, async {
+        let mut leftover = 0usize;
+        while audio.next().await.is_some() {
+            leftover += 1;
+        }
+        leftover
+    })
+    .await
+    .expect("the frames outlived the player");
+    assert!(
+        leftover <= 50,
+        "{leftover} frames came after the player was dropped"
+    );
+}
+
 /// Muted audio pauses in the same track, so the player does not subscribe again on the unmute.
 #[tokio::test]
 async fn muted_audio_pauses_and_resumes_in_the_same_track() {
@@ -865,45 +918,59 @@ async fn muted_audio_pauses_and_resumes_in_the_same_track() {
     let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_audio(AudioMode::Decode))
         .expect("valid");
-    let frames = || player.stats().audio.map_or(0, |audio| audio.frames);
-    let loud = || player.stats().audio.is_some_and(|audio| audio.peak > 0.01);
-    tokio::time::timeout(TIMEOUT, async {
-        while !loud() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the tone decoded as silence before the mute");
+    let mut audio = player.audio_frames();
+    let mut next_peak = async || {
+        let frame = tokio::time::timeout(TIMEOUT, audio.next())
+            .await
+            .expect("an audio frame")
+            .expect("the player is alive");
+        frame
+            .samples
+            .iter()
+            .fold(0f32, |peak, sample| peak.max(sample.abs()))
+    };
+    let mut loud = false;
+    for _ in 0..50 {
+        loud |= next_peak().await > 0.01;
+    }
+    assert!(loud, "the tone decoded as silence before the mute");
+    let played = player.stats().audio.map_or(0, |audio| audio.frames);
 
     broadcast.set_audio_muted(true);
     assert!(broadcast.status().borrow().audio_muted);
     // Frames encoded before the mute are still on their way, then none come.
     tokio::time::timeout(TIMEOUT, async {
-        loop {
-            let before = frames();
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            if frames() == before {
-                return;
-            }
-        }
+        while tokio::time::timeout(Duration::from_millis(300), audio.next())
+            .await
+            .is_ok()
+        {}
     })
     .await
     .expect("the muted tone kept playing");
     assert_eq!(player.status().borrow().audio, SlotState::Running);
-    let played = frames();
 
     broadcast.set_audio_muted(false);
-    tokio::time::timeout(TIMEOUT, async {
-        while frames() == played {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut next_peak = async || {
+        let frame = tokio::time::timeout(TIMEOUT, audio.next())
+            .await
+            .expect("an audio frame")
+            .expect("the player is alive");
+        frame
+            .samples
+            .iter()
+            .fold(0f32, |peak, sample| peak.max(sample.abs()))
+    };
+    let mut loud = false;
+    for _ in 0..50 {
+        if next_peak().await > 0.01 {
+            loud = true;
+            break;
         }
-    })
-    .await
-    .expect("the tone did not come back after the unmute");
-    assert!(loud(), "the tone came back as silence");
+    }
+    assert!(loud, "the tone did not come back after the unmute");
     // The stats restart with every track, so a count that only grew means
     // the player stayed on the same track.
-    let after = frames();
+    let after = player.stats().audio.map_or(0, |audio| audio.frames);
     assert!(
         after > played,
         "{after} frames after the unmute, {played} before"
@@ -1402,6 +1469,28 @@ async fn the_frames_end_when_the_player_is_dropped() {
     tokio::time::timeout(TIMEOUT, async { while frames.next().await.is_some() {} })
         .await
         .expect("the frames went on after the player was dropped");
+    drop(broadcast);
+}
+
+/// An audio frames handle of a player that plays no audio ends with the player.
+#[tokio::test]
+async fn the_audio_frames_of_a_player_without_audio_end_with_it() {
+    let (broadcast, _source) = ladder();
+    let player = RemoteBroadcast::from_local(&broadcast)
+        .play(PlayerConfig::default().with_audio(AudioMode::Off))
+        .expect("valid");
+    let mut audio = player.audio_frames();
+    drop(player);
+    let leftover = tokio::time::timeout(TIMEOUT, async {
+        let mut leftover = 0usize;
+        while audio.next().await.is_some() {
+            leftover += 1;
+        }
+        leftover
+    })
+    .await
+    .expect("the audio frames outlived the player");
+    assert_eq!(leftover, 0, "a player without audio decoded some");
     drop(broadcast);
 }
 
