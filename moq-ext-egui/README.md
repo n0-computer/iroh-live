@@ -30,8 +30,10 @@ placeholder.
 `egui_wgpu_config()` returns an `egui_wgpu::WgpuConfiguration` to pass
 to eframe. On Linux it builds a Vulkan device with DMA-BUF import when the
 adapter supports it, so screen capture frames reach the GPU without a CPU
-copy. On every platform the device requests only the adapter's own limits.
-egui's defaults are too high for some drivers, such as the Raspberry Pi 4.
+copy. On every platform the device requests only the adapter's own limits,
+since egui's defaults are too high for some drivers, such as the Raspberry
+Pi 4. The crate has no direct `wgpu` dependency: use the re-exported
+`moq_ext_egui::wgpu`, so your `wgpu` types match the renderer's.
 
 ```rust,no_run
 let options = eframe::NativeOptions {
@@ -56,8 +58,3 @@ stats. Clicking a section opens a detail panel with sparklines.
 `Pending` runs a future, such as a dial or a device open, on the runtime and
 repaints the window when it finishes. The window polls it on each frame, since
 an egui update cannot await.
-
-## wgpu
-
-The crate has no direct `wgpu` dependency. Use the re-exported
-`moq_ext_egui::wgpu` so your `wgpu` types match the renderer's.

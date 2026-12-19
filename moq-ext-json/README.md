@@ -4,10 +4,10 @@ A writer for latest-value JSON tracks that stamps each update itself.
 
 A [`moq-json`](https://github.com/moq-dev/moq) snapshot track on a timed track
 needs a timestamp on every update, and a group must start later than the group
-before it. `ValueWriter` takes the stamp from the moq clock and moves it one
-millisecond past the previous stamp when the clock has not advanced, so two
-updates in the same millisecond both succeed. Clones share the track and the
-stamps, and the last clone to drop finishes the track.
+before it. `ValueWriter` takes the stamp from the moq clock, and moves it one
+tick of the track's timescale past the previous stamp when the clock has not
+advanced, so two updates in the same millisecond both succeed. Clones share
+the track and the stamps, and the last clone to drop finishes the track.
 `ValueWriter::with_opts` takes a `ValueOpts` for the track's priority,
 compression and refresh and the snapshot codec options, and
 `ValueWriter::from_track` wraps a timed track made elsewhere.
@@ -26,8 +26,8 @@ latency.update(&160)?;
 
 `iroh_live_node::PublishBuilder::build_value` and
 `moq_ext_publisher::LocalBroadcast::value_track` build a `ValueWriter`, and
-the `iroh-live` facade re-exports it. Readers use `moq_json::snapshot::Consumer`
-as before.
+the `iroh-live` facade re-exports it. The wire format is moq-json's, so
+readers use `moq_json::snapshot::Consumer`.
 
 ## Features
 

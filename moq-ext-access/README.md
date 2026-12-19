@@ -1,13 +1,9 @@
 # moq-ext-access
 
-Access control for moq nodes, independent of the transport. No iroh
-dependency.
-
-Use it to say who may do what on a node, or to share those decisions with code
-that does not link a transport. A grant has the shape a token has on a media
-relay.
-The default build has no JWT or crypto stack. The `jwt` and `rcan` features
-add token verifiers.
+Access control for moq nodes, independent of the transport and with no iroh
+dependency. Use it to say who may do what on a node, or to share those
+decisions with code that does not link a transport. A grant has the shape a
+token has on a media relay.
 
 - `Grant`: what a session may subscribe to and publish, as moq path prefixes,
   each covering its path and every path beneath it.
@@ -17,9 +13,8 @@ add token verifiers.
 - `visible_paths`: the paths a link may see, for the node to hand to moq as the
   subscribe half of the link's grant.
 - `policy`: who may hold a session, and with which grant. `Open`, `Closed`,
-  `from_fn` and `filter` compose policies. `Queue` hands
-  each decision to the application, and `Verify` decides with a token
-  verifier.
+  `from_fn` and `filter` compose policies. `Queue` hands each decision to the
+  application, and `Verify` decides with a token verifier.
 
 ```rust
 use moq_ext_access::{Grant, policy::{self, Policy}};
@@ -36,4 +31,6 @@ control](../docs/concepts/access.md) covers the model.
 
 ## Features
 
-`jwt` and `rcan` add the token verifiers. [Cargo features](../docs/reference/features.md) lists them.
+None is on by default, so the default build has no JWT or crypto stack.
+`jwt` and `rcan` add the token verifiers, see
+[Cargo features](../docs/reference/features.md).
