@@ -26,8 +26,8 @@ pub(crate) const ANNOUNCEMENT_KEY: &[u8] = b"s";
 
 /// How long a member's announcement lives in the gossip map without renewal.
 ///
-/// smol-kv 0.4 sweeps every 30 seconds, so a vanished member drops off two to
-/// two and a half minutes after its last renewal. The age is measured by the
+/// iroh-smol-kv 0.5 sweeps every 30 seconds, so a vanished member drops off two
+/// to two and a half minutes after its last renewal. The age is measured by the
 /// member's own clock: a member whose clock runs more than this far behind is
 /// never seen.
 pub(crate) const STATE_HORIZON: Duration = Duration::from_secs(2 * 60);
@@ -37,7 +37,7 @@ pub(crate) const STATE_REFRESH: Duration = Duration::from_secs(30);
 
 /// How often the gossip map should look for announcements past the horizon.
 ///
-/// smol-kv 0.4 ignores it and sweeps every 30 seconds.
+/// iroh-smol-kv 0.5 ignores it and sweeps every 30 seconds.
 pub(crate) const EXPIRY_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How long leaving waits for each step that needs the network.
