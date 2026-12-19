@@ -52,15 +52,25 @@ The code lives in `iroh-live-node/src/peer_group/`:
 
 ## Grants
 
-The ownership clamp still keeps every member to its own paths under the
-root. Site forwarding adds two exceptions after the clamp, both only for
-sessions the node's policy decided on and never for a session in the media relay role:
+A peer group lives on a group's peer area, so the node cuts every grant
+there to the holder's spot, `<root>/<id>`, and keeps that spot only for
+members. Site forwarding adds two exceptions after that cut, both only for
+sessions the node's policy decided on and never for a session in the media
+relay role:
 
 - A reader lets the member its plan names as the ingress for remote member
-  C publish C's paths, `<root>/<C>/...`, and only while the rule admits that
+  C publish at C's spot, `<root>/<C>/...`, and only while the rule admits that
   member. A peer's own hint never grants it anything.
 - An ingress offers the paths of the remote members it pulls only to the
   members the rule admits.
+
+Both name only remote members' spots in the group's peer area, so they never
+reach above a peer area, where a node refuses a grant, and never outside the
+group's peer area. The ingress is trusted as a member that this node's own
+rule admits and its own plan names, for one remote member's spot at a time,
+not for a prefix as a media relay is. A reader's read through the ingress
+claims the path for its owner, as any read does, and claims nothing for the
+ingress.
 
 ## Serving
 
@@ -82,15 +92,17 @@ pulling C.
 
 ## Reading
 
-Under a root with site forwarding on, `Via::Any` first tries the site's
-ingress for the member the path names, for a few seconds, then the member
-itself and trusted media relays. The read reads over the ingress's session,
-so no other peer's route answers it. A read over an ingress that ends
-moves to the member. While the plan names an ingress and another link
-serves a read, as after such a fallback or when the plan names a new
-ingress, the read waits for the ingress to serve the path, probing it with
-the same backoff as any read of a covered path, up to 30 seconds, and
-moves to it once it does.
+Where a peer group with site forwarding on lives, `Via::Any` first tries
+the site's ingress for the member the path names, for a few seconds, then
+the member itself and media relays trusted for the path. Only a read of a
+member's spot in the group's peer area takes an ingress: a `.from` or
+ticket read elsewhere, `Via::Direct` and `Via::Relays` never do. The read
+reads over the ingress's session, so no other peer's route answers it. A
+read over an ingress that ends moves to the member. While the plan names
+an ingress and another link serves a read, as after such a fallback or when
+the plan names a new ingress, the read waits for the ingress to serve the
+path, probing it with the same backoff as any read of a covered path, up to
+30 seconds, and moves to it once it does.
 
 ## Gaps
 

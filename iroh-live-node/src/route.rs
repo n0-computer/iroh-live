@@ -884,7 +884,9 @@ fn check_link(shared: &Weak<Shared>, link: LinkId, path: &Path, read: &Read) -> 
         Some(entry) if entry.kind() == crate::LinkKind::Relay => {
             Wake::End("the media relay may no longer serve the path")
         }
-        // The site's ingress stops serving once the plan moves the owner off it.
+        // Where a peer group lives, the read ends with the owner's own
+        // session, or once the owner leaves. A site's ingress that the plan
+        // moved off the owner falls through, so the read moves on.
         Some(entry)
             if state.peer_group_at(path).is_some_and(|(_, group)| {
                 entry.peer().copied() == owner
@@ -969,8 +971,7 @@ async fn read_pinned(
             }
             // A read over an ingress never had a session with the owner, so
             // it may dial the owner once.
-            let over_ingress =
-                serving_peer.is_some_and(|peer| Some(peer) != read.mode.publisher());
+            let over_ingress = serving_peer.is_some_and(|peer| Some(peer) != read.mode.publisher());
             // The read that found this broadcast asked the peer just now.
             let mut probed = Instant::now();
             let mut probe: Option<Instant> = None;
@@ -1232,7 +1233,7 @@ async fn through(
         Some(shared) => shared.connect(ingress.into(), Default::default()).await?,
         None => return Err(e!(Error::ShutDown)),
     };
-    let (_, broadcast) = session.read(&path).await?;
+    let broadcast = session.read(&path).await?;
     Ok((session.inner.link, broadcast))
 }
 

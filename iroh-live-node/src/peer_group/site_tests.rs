@@ -10,11 +10,11 @@ use super::{LinkView, PeerGroup, PeerGroupOptions, SiteContext, SiteId, SiteRule
 use crate::{
     Error, Grant, NodeConfig,
     policy::Open,
-    test_util::{TestNode, eventually, step},
+    test_util::{TestNode, eventually, step, with_groups},
 };
 
-/// The root of the test peer group.
-const ROOT: &str = "party";
+/// The root of the test peer group, in the group's peer area that [`with_groups`] declares.
+const ROOT: &str = "groups/party";
 
 /// A site rule that names the site, and admits a member while this node holds a connection with it.
 #[derive(Debug, Clone)]
@@ -47,9 +47,13 @@ impl SiteRule for Lab {
     }
 }
 
-/// Spawns a node that lets every peer do everything.
+/// Spawns a node that declares `groups/{group}/{peer}`, whose policy lets every peer read everything and publish at its spot in `live`.
 async fn open_node() -> TestNode {
-    TestNode::spawn(NodeConfig::default().with_policy(Open(Grant::everything()))).await
+    let live: moq_net::Prefix = "live".parse().expect("a prefix");
+    TestNode::spawn(with_groups(
+        NodeConfig::default().with_policy(Open(Grant::publish_under(live))),
+    ))
+    .await
 }
 
 /// Creates the peer group at [`ROOT`] on each node with its rule, all of them members, and exchanges their hints.
@@ -266,7 +270,8 @@ async fn a_hint_from_a_non_member_or_an_old_one_is_refused() {
 #[tokio::test]
 #[traced_test]
 async fn a_media_relay_role_node_refuses_site_forwarding() {
-    let media_relay = TestNode::spawn(NodeConfig::default().with_media_relay_role()).await;
+    let media_relay =
+        TestNode::spawn(with_groups(NodeConfig::default().with_media_relay_role())).await;
     let err = media_relay
         .node
         .peer_group_with(ROOT, PeerGroupOptions::default().with_site_forwarding(true))

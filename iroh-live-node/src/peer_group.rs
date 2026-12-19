@@ -40,8 +40,9 @@ use crate::{
 /// # fn run(node: iroh_live_node::Node) -> Result<(), iroh_live_node::Error> {
 /// use iroh_live_node::site::PeerGroupOptions;
 ///
+/// // On a node that declares `groups/{group}/{peer}`.
 /// let group = node.peer_group_with(
-///     "party",
+///     "groups/party",
 ///     PeerGroupOptions::default().with_site_forwarding(true),
 /// )?;
 /// # drop(group);

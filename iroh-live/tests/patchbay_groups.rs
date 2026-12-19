@@ -26,9 +26,9 @@ use iroh::{
     protocol::Router,
 };
 use iroh_live::{
-    Grant, MinimalPreset, Node, NodeConfig, PeerGroup, Publication, Subscription,
+    MinimalPreset, Node, NodeConfig, PeerArea, PeerGroup, Publication, Subscription,
     moq_net::{self, Path, Timescale, Timestamp, track},
-    node::{policy::Open, site::PeerGroupOptions},
+    node::site::PeerGroupOptions,
 };
 use iroh_relay::{
     RelayConfig, RelayMap, RelayQuicConfig,
@@ -55,8 +55,15 @@ fn patchbay_init() {
     let _ = patchbay::init_userns();
 }
 
-/// The peer group's root.
-const ROOT: &str = "party";
+/// The peer group's root, in the group's peer area that [`config`] declares.
+const ROOT: &str = "groups/party";
+
+/// Returns the config of a member's node, which declares `groups/{group}/{peer}`.
+fn config() -> NodeConfig {
+    NodeConfig::default()
+        .with_peer_area(PeerArea::per_group("groups".parse().expect("a prefix")))
+        .expect("apart from live")
+}
 
 /// The bytes per second each member publishes: 500 kbit/s.
 const RATE: u64 = 500_000 / 8;
@@ -297,10 +304,7 @@ async fn measure(site_forwarding: bool) -> [Wan; 2] {
 
     let mut members = Vec::new();
     for (_, endpoint) in &endpoints {
-        let node = Node::new(
-            endpoint.clone(),
-            NodeConfig::default().with_policy(Open(Grant::everything())),
-        );
+        let node = Node::new(endpoint.clone(), config());
         let router = node.mount(Router::builder(endpoint.clone())).spawn();
         let group = node
             .peer_group_with(
@@ -519,10 +523,7 @@ async fn members_of_a_dual_stack_lan_share_a_site_over_ipv6() {
     let ids: Vec<EndpointId> = members.iter().map(|(endpoint, _)| endpoint.id()).collect();
     let mut nodes = Vec::new();
     for (endpoint, ip6) in &members {
-        let node = Node::new(
-            endpoint.clone(),
-            NodeConfig::default().with_policy(Open(Grant::everything())),
-        );
+        let node = Node::new(endpoint.clone(), config());
         let router = node.mount(Router::builder(endpoint.clone())).spawn();
         let group = node
             .peer_group_with(ROOT, PeerGroupOptions::default().with_site_forwarding(true))

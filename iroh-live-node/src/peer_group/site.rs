@@ -36,10 +36,13 @@ impl SiteId {
     /// ```
     /// use iroh_live_node::{moq_net::Path, site::SiteId};
     ///
-    /// let root = Path::new("party")?;
+    /// let root = Path::new("rooms/abc")?;
     /// let berlin = SiteId::named(&root, "berlin-office");
     /// assert_eq!(berlin, SiteId::named(&root, "berlin-office"));
-    /// assert_ne!(berlin, SiteId::named(&Path::new("other")?, "berlin-office"));
+    /// assert_ne!(
+    ///     berlin,
+    ///     SiteId::named(&Path::new("rooms/xyz")?, "berlin-office")
+    /// );
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -134,8 +137,8 @@ impl<'a> LinkView<'a> {
 ///   the application's records of `peer`'s endpoint id, never on what `peer`
 ///   says about itself, its hint included.
 /// - The node asks only about members whose hint names this node's site, and
-///   applies a true answer only to the paths its plan assigns, so a rule
-///   cannot widen what the ownership clamp allows.
+///   applies a true answer only to the spots its plan assigns, so a rule never
+///   lets a member publish anywhere else in the group's peer area.
 /// - False is always safe: the node reads from the owners.
 ///
 /// The node calls the rule synchronously, so it must be cheap and must not

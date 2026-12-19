@@ -74,14 +74,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             name: locations[n],
             colleagues,
         };
-        let node = Node::new(endpoint.clone(), NodeConfig::default());
+        // Peer groups live at the roots of a declared group's peer area.
+        let config = NodeConfig::default().with_peer_area("groups/{group}/{peer}".parse()?)?;
+        let node = Node::new(endpoint.clone(), config);
         let router = node.mount(Router::builder(endpoint)).spawn();
         let options = PeerGroupOptions::default()
             .with_site_forwarding(true)
             .with_site_rule(rule);
-        let group = node.peer_group_with("party", options)?;
+        let group = node.peer_group_with("groups/party", options)?;
         group.set_members(ids.iter().copied());
-        // party/<this node's id>/cam, to the members only.
+        // groups/party/<this node's id>/cam, to the members only.
         let cam: Publication = group.publish("cam").build()?;
         members.push(Member {
             node,

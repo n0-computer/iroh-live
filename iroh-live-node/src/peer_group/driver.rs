@@ -32,7 +32,7 @@ use super::{
 use crate::{
     ConnectOpts, LinkId, Node, Session,
     node::{Shared, Tasks as NodeTasks},
-    route,
+    route::{self, Relays},
     state::SiteGrants,
 };
 
@@ -442,7 +442,7 @@ fn carried(
     let link = state.link_with_hop(hop)?;
     let trusted = match state.links.get(&link)?.peer() {
         Some(peer) => *peer == remote,
-        None => state.may_serve(link, &event.announce.prefix),
+        None => state.may_serve(link, &event.announce.prefix, Relays::Trusted),
     };
     trusted.then_some(link)
 }
@@ -470,7 +470,7 @@ async fn refused(node: (Weak<Shared>, Weak<NodeTasks>), paths: Vec<(Path, LinkId
                 let session = match sessions.iter().find(|session| session.inner.link == link) {
                     Some(session) => session.moq().clone(),
                     None => state
-                        .relay_sessions_for(&path, state.root_at(&path))
+                        .relay_sessions_for(&path, Relays::Trusted)
                         .into_iter()
                         .find_map(|(id, session)| (id == link).then_some(session))?,
                 };

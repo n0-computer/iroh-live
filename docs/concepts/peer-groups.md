@@ -138,9 +138,10 @@ sent each hint:
 use iroh::EndpointId;
 use iroh_live::{Node, node::site::PeerGroupOptions};
 
+// On a node that declares `groups/{group}/{peer}`.
 fn join(node: &Node, members: Vec<EndpointId>) -> Result<(), Box<dyn std::error::Error>> {
     let options = PeerGroupOptions::default().with_site_forwarding(true);
-    let group = node.peer_group_with("party", options)?;
+    let group = node.peer_group_with("groups/party", options)?;
     group.set_members(members);
     // Send `group.local_hint()` to the others whenever it changes, and hand
     // each hint you receive from `member` to `group.apply_hint(member, &hint)`.
@@ -150,8 +151,8 @@ fn join(node: &Node, members: Vec<EndpointId>) -> Result<(), Box<dyn std::error:
 
 Rooms carry the hints over their gossip: join with
 `RoomService::join_with(&ticket, name, JoinOptions::default().with_site_forwarding(true))`.
-Reads need no change. Under the root, `Via::Any`, the default, first
-tries the member of the site that serves the remote member's broadcasts,
+Reads need no change. In the group's peer area, `Via::Any`, the default,
+first tries the member of the site that serves the remote member's broadcasts,
 then the remote member itself, then a trusted media relay. A read that had
 to fall back moves to the serving member once it serves the broadcast. A
 member on a metered or slow link can take part in its site without ever
@@ -187,8 +188,10 @@ A peer group rests on these assumptions:
   member as any of its own reads, so through the media relays it trusts,
   not those the reader trusts. Reads fall back to the member only when the
   ingress stops serving, not when it serves altered media. Each member
-  still publishes only at its own paths, and a node lets its ingress
-  publish only the remote members' paths it reads through that ingress.
+  still publishes only at its own spot, and a node lets its ingress
+  publish only at the spots of the remote members it reads through that
+  ingress. A read outside the group's peer area, such as a `.from` or
+  ticket read of `studio/main`, never goes through an ingress.
 - Every member is willing to be an ingress, and the choice spreads the
   remote members evenly only over honest ids: someone on the LAN with many
   admitted ids can draw more of the site's reads to them.

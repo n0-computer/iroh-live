@@ -14,17 +14,18 @@ use bytes::Bytes;
 use common::{MAX_AGE, TestNode, eventually, publish_from, read_counter, reading, step};
 use iroh::EndpointId;
 use iroh_live_node::{
-    Grant, NodeConfig, PeerGroup, Publication, Subscription, Via,
+    Audience, Grant, NodeConfig, PeerGroup, Publication, Subscription, Via,
     policy::{self, Open, PeerRequest, Rejection},
     site::{LinkView, PeerGroupOptions, SiteContext, SiteId, SiteRule},
+    test_util::with_groups,
 };
 use moq_net::track;
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
-/// The root of the test peer group.
-const ROOT: &str = "party";
+/// The root of the test peer group, in the group's peer area that [`with_groups`] declares.
+const ROOT: &str = "groups/party";
 
 /// Where each member counts from, so a read shows whose broadcast it got.
 const COUNT_STEP: u64 = 1_000_000_000;
@@ -85,12 +86,19 @@ impl Member {
     }
 }
 
+/// Returns a grant that lets a peer read everything and publish at its spot in `live`.
+fn live() -> Grant {
+    Grant::publish_under("live".parse::<moq_net::Prefix>().expect("a prefix"))
+}
+
+/// Returns the config of a node that declares `groups/{group}/{peer}`, whose policy grants every peer [`live`].
+fn open() -> NodeConfig {
+    with_groups(NodeConfig::default().with_policy(Open(live())))
+}
+
 /// Spawns one member per rule, a member without site forwarding for `None`, and exchanges their hints.
 async fn members(rules: Vec<Option<Lab>>) -> Vec<Member> {
-    let configs = rules
-        .iter()
-        .map(|_| NodeConfig::default().with_policy(Open(Grant::everything())))
-        .collect();
+    let configs = rules.iter().map(|_| open()).collect();
     members_with(rules, configs).await
 }
 
@@ -274,11 +282,10 @@ async fn a_read_moves_back_to_the_ingress_once_it_serves() {
         policy::from_fn(move |request: &PeerRequest| {
             match refused.lock().expect("poisoned").contains(request.peer()) {
                 true => Err(Rejection::new("refused")),
-                false => Ok(Grant::everything()),
+                false => Ok(live()),
             }
         })
     };
-    let open = || NodeConfig::default().with_policy(Open(Grant::everything()));
     let reader = Lab {
         ingress: false,
         ..Lab::at("lab")
@@ -288,7 +295,7 @@ async fn a_read_moves_back_to_the_ingress_once_it_serves() {
         vec![
             open(),
             open(),
-            NodeConfig::default().with_policy(carol_policy),
+            with_groups(NodeConfig::default().with_policy(carol_policy)),
         ],
     )
     .await;
@@ -449,6 +456,55 @@ async fn each_forwarded_read_serves_its_own_owner() {
     shutdown(members).await;
 }
 
+/// A `.from` read of a path outside the peer areas reads the owner, never the site's ingress for it.
+#[tokio::test]
+#[traced_test]
+async fn a_from_read_outside_the_peer_areas_never_takes_the_ingress() {
+    let members = members(vec![
+        Some(Lab::at("lab")),
+        Some(Lab::at("lab")),
+        Some(Lab::at("home")),
+    ])
+    .await;
+    let (site, carol) = (&members[..2], &members[2]);
+    let _cam = publish_from(
+        &carol.node.node,
+        carol.cam_of(carol.id()),
+        carol.group.audience(),
+        COUNT_STEP,
+    )
+    .expect("publish");
+    let _main = publish_from(
+        &carol.node.node,
+        "studio/main",
+        Audience::Granted,
+        2 * COUNT_STEP,
+    )
+    .expect("publish");
+    let ingress = settled(&site.iter().collect::<Vec<_>>(), carol.id()).await;
+    let reader = &site[1 - ingress];
+    let forwarded = step(
+        "the reader reads carol's camera",
+        reader.node.node.subscribe(reader.cam_of(carol.id())),
+    )
+    .await
+    .expect("subscribe");
+    assert_eq!(served_by(&forwarded), Some(site[ingress].id()));
+    let main = step(
+        "the reader reads studio/main from carol",
+        reader.node.node.subscribe("studio/main").from(carol.id()),
+    )
+    .await
+    .expect("subscribe");
+    assert_eq!(served_by(&main), Some(carol.id()));
+    let counter = read_counter(&main.broadcast()).await;
+    assert!(
+        (2 * COUNT_STEP..3 * COUNT_STEP).contains(&counter),
+        "{counter}"
+    );
+    shutdown(members).await;
+}
+
 /// A reader at a site whose other member has site forwarding off reads the remote member directly.
 #[tokio::test]
 #[traced_test]
@@ -486,11 +542,10 @@ async fn the_pull_stops_when_the_reader_leaves_the_plan() {
         policy::from_fn(move |request: &PeerRequest| {
             match refused.lock().expect("poisoned").contains(request.peer()) {
                 true => Err(Rejection::new("refused")),
-                false => Ok(Grant::everything()),
+                false => Ok(live()),
             }
         })
     };
-    let open = || NodeConfig::default().with_policy(Open(Grant::everything()));
     let members = members_with(
         vec![
             Some(Lab::at("lab")),
@@ -500,7 +555,7 @@ async fn the_pull_stops_when_the_reader_leaves_the_plan() {
         vec![
             open(),
             open(),
-            NodeConfig::default().with_policy(carol_policy),
+            with_groups(NodeConfig::default().with_policy(carol_policy)),
         ],
     )
     .await;

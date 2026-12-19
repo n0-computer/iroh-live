@@ -97,8 +97,9 @@ impl PeerGroupEntry {
 
 /// What site forwarding lets members of this node's site do, from this node's own plan and site rule.
 ///
-/// The grants apply these after the clamp, and only to remote members' paths
-/// within the peer group.
+/// The grants apply these after the clamp, and only at remote members' spots in
+/// the group's peer area, so neither the refusal of grants above a peer area
+/// nor the cut sees them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SiteGrants {
     /// The members of this node's site that its site rule admits.
@@ -464,7 +465,7 @@ impl State {
         grant
     }
 
-    /// Returns `<root>/<remote>` for each remote member this node reads through `peer`.
+    /// Returns the spot `<root>/<remote>` of each remote member this node reads through `peer`.
     fn site_publish(&self, peer: &EndpointId) -> Prefixes {
         self.site_prefixes(peer, |site| {
             let through = site.through.iter();
@@ -475,12 +476,12 @@ impl State {
         })
     }
 
-    /// Returns `<root>/<remote>` for each remote member this node pulls for its site.
+    /// Returns the spot `<root>/<remote>` of each remote member this node pulls for its site.
     fn site_subscribe(&self, peer: &EndpointId) -> Prefixes {
         self.site_prefixes(peer, |site| site.serves.iter().copied().collect())
     }
 
-    /// Returns `<root>/<remote>` for each member `remotes` picks, in each peer group whose site rule admits member `peer`.
+    /// Returns the spot `<root>/<remote>` of each member `remotes` picks, in each peer group whose site rule admits member `peer`.
     fn site_prefixes(
         &self,
         peer: &EndpointId,
@@ -496,7 +497,7 @@ impl State {
             }
             for remote in remotes(site) {
                 if remote != *peer && peer_group.members.contains(&remote) {
-                    prefixes.extend(peer_group.paths.owned_paths(&remote, &Prefixes::all()));
+                    prefixes.insert(self.areas.spot(&remote, &peer_group.root));
                 }
             }
         }
@@ -507,7 +508,7 @@ impl State {
     pub(crate) fn site_ingress_for(&self, path: &Path) -> Option<EndpointId> {
         let (_, peer_group) = self.peer_group_at(path)?;
         let site = peer_group.site.as_ref()?;
-        let owner = peer_group.paths.owner_of(path.as_str())?;
+        let owner = self.areas.owner_of(path.as_str())?;
         let ingress = *site.through.get(&owner)?;
         (peer_group.members.contains(&owner)
             && peer_group.members.contains(&ingress)
@@ -1920,15 +1921,11 @@ mod tests {
             SecretKey::generate().public(),
         );
         add_peer_group(&mut state, &[member, other]);
-        add(
-            &mut state,
-            LinkId(1),
-            media_relay_role(member, Grant::everything()),
-        );
+        add(&mut state, LinkId(1), media_relay_role(member, open()));
         let grant = grant_of(&state, LinkId(1));
-        assert!(grant.publish.matches(&format!("party/{member}/cam")));
-        assert!(!grant.publish.matches(&format!("party/{other}/cam")));
-        assert!(!grant.publish.matches("party/cam"));
+        assert!(grant.publish.matches(&format!("groups/party/{member}/cam")));
+        assert!(!grant.publish.matches(&format!("groups/party/{other}/cam")));
+        assert!(!grant.publish.matches("groups/party/cam"));
     }
 
     /// Four members of [`PEER_GROUP`]: `ingress` and `reader` share a site, `remote` and `other` do not.
@@ -1956,7 +1953,7 @@ mod tests {
 
         /// Returns the paths of `member`'s camera and of the root itself.
         fn cam(member: EndpointId) -> String {
-            format!("party/{member}/cam")
+            format!("groups/party/{member}/cam")
         }
     }
 
@@ -1975,16 +1972,8 @@ mod tests {
         let site = Site::new();
         let mut state = State::default();
         add_peer_group(&mut state, &site.members());
-        add(
-            &mut state,
-            LinkId(1),
-            direct_with(site.ingress, Grant::everything()),
-        );
-        add(
-            &mut state,
-            LinkId(2),
-            direct_with(site.other, Grant::everything()),
-        );
+        add(&mut state, LinkId(1), direct_with(site.ingress, open()));
+        add(&mut state, LinkId(2), direct_with(site.other, open()));
         let before = grant_of(&state, LinkId(1));
         assert!(!before.publish.matches(&Site::cam(site.remote)));
 
@@ -1998,9 +1987,10 @@ mod tests {
         for path in [
             Site::cam(site.other),
             Site::cam(site.reader),
-            "party/cam".to_owned(),
-            "party".to_owned(),
+            "groups/party/cam".to_owned(),
+            "groups/party".to_owned(),
             "elsewhere/cam".to_owned(),
+            format!("live/{}/cam", site.remote),
         ] {
             assert!(!grant.publish.matches(&path), "{path}");
         }
@@ -2015,6 +2005,15 @@ mod tests {
             state.site_ingress_for(&Path::new(&Site::cam(site.other)).expect("a path")),
             None
         );
+        // The plan names an ingress only for the remote member's spot in the
+        // group's peer area, never for its other spots or a path outside them.
+        for path in [
+            format!("live/{}/cam", site.remote),
+            "studio/main".to_owned(),
+        ] {
+            let path = Path::new(&path).expect("a path");
+            assert_eq!(state.site_ingress_for(&path), None, "{path}");
+        }
 
         state.set_site_grants(PEER_GROUP, None);
         assert_eq!(
@@ -2038,19 +2037,19 @@ mod tests {
                     admitted: BTreeSet::new(),
                     ..reads_through(&site)
                 },
-                direct_with(site.ingress, Grant::everything()),
+                direct_with(site.ingress, open()),
             ),
             (
                 "the ingress left the member list",
                 vec![site.reader, site.remote],
                 reads_through(&site),
-                direct_with(site.ingress, Grant::everything()),
+                direct_with(site.ingress, open()),
             ),
             (
                 "the remote member left the member list",
                 vec![site.reader, site.ingress],
                 reads_through(&site),
-                direct_with(site.ingress, Grant::everything()),
+                direct_with(site.ingress, open()),
             ),
             (
                 "a non-member named as ingress",
@@ -2060,13 +2059,23 @@ mod tests {
                     serves: BTreeSet::new(),
                     through: BTreeMap::from([(site.remote, outsider)]),
                 },
-                direct_with(outsider, Grant::everything()),
+                direct_with(outsider, open()),
+            ),
+            (
+                "a non-member whose policy grants the root",
+                site.members().to_vec(),
+                SiteGrants {
+                    admitted: BTreeSet::from([outsider]),
+                    serves: BTreeSet::new(),
+                    through: BTreeMap::from([(site.remote, outsider)]),
+                },
+                direct_with(outsider, publish_under(&["groups/party"])),
             ),
             (
                 "a session the ingress dialed in the media relay role",
                 site.members().to_vec(),
                 reads_through(&site),
-                media_relay_role(site.ingress, Grant::everything()),
+                media_relay_role(site.ingress, open()),
             ),
             (
                 "a rejected session",
@@ -2109,11 +2118,7 @@ mod tests {
                 through: BTreeMap::from([(site.other, site.remote)]),
             }),
         );
-        add(
-            &mut state,
-            LinkId(1),
-            direct_with(site.remote, Grant::everything()),
-        );
+        add(&mut state, LinkId(1), direct_with(site.remote, open()));
         let grant = grant_of(&state, LinkId(1));
         assert!(grant.publish.matches(&Site::cam(site.remote)));
         assert!(!grant.publish.matches(&Site::cam(site.other)));
@@ -2134,31 +2139,11 @@ mod tests {
                 through: BTreeMap::new(),
             }),
         );
-        add(
-            &mut state,
-            LinkId(1),
-            direct_with(site.reader, Grant::everything()),
-        );
-        add(
-            &mut state,
-            LinkId(2),
-            direct_with(site.other, Grant::everything()),
-        );
-        add(
-            &mut state,
-            LinkId(3),
-            direct_with(site.remote, Grant::everything()),
-        );
-        add(
-            &mut state,
-            LinkId(4),
-            direct_with(outsider, Grant::everything()),
-        );
-        add(
-            &mut state,
-            LinkId(5),
-            media_relay_role(site.reader, Grant::everything()),
-        );
+        add(&mut state, LinkId(1), direct_with(site.reader, open()));
+        add(&mut state, LinkId(2), direct_with(site.other, open()));
+        add(&mut state, LinkId(3), direct_with(site.remote, open()));
+        add(&mut state, LinkId(4), direct_with(outsider, open()));
+        add(&mut state, LinkId(5), media_relay_role(site.reader, open()));
         let remote = Site::cam(site.remote);
         assert!(grant_of(&state, LinkId(1)).subscribe.matches(&remote));
         assert!(
