@@ -1,9 +1,31 @@
 use std::time::SystemTime;
 
 use moq_net::Prefix;
-use n0_future::future::block_on;
 
 use super::*;
+
+/// How long a test waits for a future before it fails.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// Runs `future` to its end on a runtime with paused time.
+///
+/// Panics if it still waits after [`WAIT`]. The paused clock jumps there as
+/// soon as nothing else can happen, so a future that never ends fails at once.
+fn block_on<F: Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("a runtime")
+        .block_on(within(future))
+}
+
+/// Awaits `future`, and panics if it still waits after [`WAIT`].
+async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(WAIT, future)
+        .await
+        .expect("the future ends in time")
+}
 
 /// The peer id of these tests.
 type Peer = String;
@@ -354,17 +376,25 @@ impl Policy<Peer> for Never {
 
 #[tokio::test(start_paused = true)]
 async fn decide_within_passes_an_admission_through() {
-    let admitted = decide_within(&Open(under("a")), &request("bob"), Duration::from_secs(5))
-        .await
-        .expect("admitted");
+    let admitted = within(decide_within(
+        &Open(under("a")),
+        &request("bob"),
+        Duration::from_secs(5),
+    ))
+    .await
+    .expect("admitted");
     assert_eq!(admitted, under("a"));
 }
 
 #[tokio::test(start_paused = true)]
 async fn decide_within_rejects_a_policy_that_takes_too_long() {
-    let rejection = decide_within(&Never, &request("bob"), Duration::from_secs(5))
-        .await
-        .expect_err("timed out");
+    let rejection = within(decide_within(
+        &Never,
+        &request("bob"),
+        Duration::from_secs(5),
+    ))
+    .await
+    .expect_err("timed out");
     assert_eq!(rejection.code(), &SessionError::Timeout, "{rejection}");
 }
 
@@ -373,9 +403,13 @@ async fn decide_within_keeps_the_policys_own_rejection() {
     let policy = from_fn(|_: &PeerRequest<Peer>| {
         Err(Rejection::new("banned").with_code(SessionError::App(9)))
     });
-    let rejection = decide_within(&policy, &request("bob"), Duration::from_secs(5))
-        .await
-        .expect_err("rejected");
+    let rejection = within(decide_within(
+        &policy,
+        &request("bob"),
+        Duration::from_secs(5),
+    ))
+    .await
+    .expect_err("rejected");
     assert_eq!(rejection.reason(), "banned");
     assert_eq!(rejection.code(), &SessionError::App(9));
 }
@@ -416,11 +450,11 @@ fn an_answer_after_the_decision_was_dropped_is_ignored() {
     let bob = request("bob");
     let mut waiting = Box::pin(Policy::decide(&queue, &bob));
     assert!(block_on(future::poll_once(&mut waiting)).is_none());
+    let pending = block_on(queue.next()).expect("bob's request");
+    // The node gave up while the application answered, as on its decide timeout.
     drop(waiting);
     // Nobody waits for the answer any more, which is no error.
-    block_on(queue.next())
-        .expect("bob's request")
-        .admit(Grant::everything());
+    pending.admit(Grant::everything());
 }
 
 #[test]
