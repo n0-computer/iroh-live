@@ -13,7 +13,7 @@ use moq_ext_access::PeerGroupId;
 use moq_net::{Path, Prefix};
 use n0_error::e;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     Audience, Error, Node, PublishBuilder, peer_area::spot_path, publish::check_path,
@@ -116,8 +116,15 @@ impl PeerGroup {
             .into_iter()
             .filter(|member| *member != shared.id)
             .collect();
-        let mut state = shared.state.lock().expect("poisoned");
-        state.set_peer_group_members(self.inner.id, members);
+        match shared.state.lock() {
+            Ok(mut state) => state.set_peer_group_members(self.inner.id, members),
+            // A panic elsewhere poisoned the lock. End the peer group rather
+            // than leave the old members their spots and reads.
+            Err(poisoned) => {
+                warn!(root = %self.inner.root, "peer group ended after a poisoned lock");
+                poisoned.into_inner().remove_peer_group(self.inner.id);
+            }
+        }
     }
 
     /// Returns a builder that publishes this node's broadcast `name` to the members only.

@@ -207,6 +207,33 @@ async fn a_read_served_before_its_peer_group_forms_ends_without_its_publisher() 
     }
 }
 
+/// After a panic poisons the node's lock, narrowing a peer group or a publication removes it instead of panicking.
+#[tokio::test]
+async fn a_poisoned_lock_ends_the_peer_group_and_withdraws_the_publication() {
+    let a = open().await;
+    let group = a.node.peer_group(ROOT).expect("a peer group");
+    let cam: Publication = a.node.publish("cam").build().expect("publish");
+    let shared = a.node.shared.clone();
+    std::thread::spawn(move || {
+        let _state = shared.state.lock();
+        panic!("poisons the node's lock");
+    })
+    .join()
+    .expect_err("the thread panicked");
+
+    group.set_members([SecretKey::generate().public()]);
+    cam.set_audience(Audience::Granted).expect("set_audience");
+    let state = a
+        .node
+        .shared
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(!state.peer_groups.contains_key(&group.id()));
+    drop(state);
+    assert!(cam.is_withdrawn());
+}
+
 /// A read of an own peer group publication stays open while the group lives, and ends at once with it.
 #[tokio::test]
 async fn a_read_of_an_own_peer_group_publication_ends_with_the_group() {
