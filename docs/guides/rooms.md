@@ -177,8 +177,11 @@ broadcast over the session with that member, or with a trusted media relay
 (see [Limits](#limits)), so no other peer can stand in for it. The one
 exception is site forwarding, where the member at this node's site that
 pulls the remote member's broadcasts serves them, chat and values included,
-and so can alter them. It waits until the room state lists the peer and
-the member announces the name, so bound the wait with a timeout. Leaving
+and so can alter them. Chat and values read with `Via::Any`, so an ingress
+that stalls a remote member mutes them until this member joins again without
+site forwarding, see [Trust](../concepts/peer-groups.md#trust). It waits
+until the room state lists the peer and the member announces the name, so
+bound the wait with a timeout. Leaving
 the room revokes the members' room paths on this node, which ends the
 subscriptions.
 

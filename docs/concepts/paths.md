@@ -67,8 +67,10 @@ let fleet = NodeConfig::default().with_home_area("fleet".parse()?)?;
 
 Each room runs on a [peer group](peer-groups.md) at `rooms/<room id>`, a
 group's peer area, with paths `rooms/<room id>/<endpoint id>/<name>`. While
-the room lives, only its members publish there, each at its spot. A media
-relay that fans rooms out keeps each member to the same spot, see
+the room lives, only its members publish there, each at its spot, and with
+site forwarding on, the site's ingress serves the remote members' spots
+(see [Trust](peer-groups.md#trust)). A media relay that fans rooms out
+keeps each member to the same spot, see
 [Peer groups](peer-groups.md#trusted-media-relays).
 
 ## Placing a broadcast

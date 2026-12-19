@@ -123,8 +123,10 @@
 //! - A read that names its publisher, which every read of a spot does, takes
 //!   only the publisher's own sessions and the media relays
 //!   [trusted](MediaRelayConfig::with_trusted_prefix) for its path, `live` by
-//!   default. Trust a media relay for a peer area only if it declares that
-//!   area too, as `iroh-live-relay` does for `live` and `rooms`.
+//!   default, and for a peer group member with site forwarding on, the
+//!   site's ingress for that member (see below). Trust a media relay for a
+//!   peer area only if it declares that area too, as `iroh-live-relay` does
+//!   for `live` and `rooms`.
 //!
 //! A reader that trusts no media relay subscribes with [`Via::Direct`]. A
 //! read without a publisher, of a path outside every peer area without

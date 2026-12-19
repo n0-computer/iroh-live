@@ -114,8 +114,10 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   only token holders and its public area when it is private.
 - A read with a publisher takes the publisher's own sessions and the media
   relays trusted for its path, `live` by default and any prefix named with
-  `MediaRelayConfig::with_trusted_prefix`, and `Via::Direct` takes the
-  publisher's sessions only. An untrusted media relay's announcements in an
+  `MediaRelayConfig::with_trusted_prefix`, and, for a peer group member with
+  site forwarding on, the site's ingress for that member (see
+  [Trust](peer-groups.md#trust)). `Via::Direct` takes the publisher's
+  sessions only. An untrusted media relay's announcements in an
   ungrouped peer area never enter the route table, see
   [Nodes, sessions and routes](../advanced/nodes.md#reading-and-via).
 - A broadcast ticket is not a secret. A room ticket is: anyone who has it

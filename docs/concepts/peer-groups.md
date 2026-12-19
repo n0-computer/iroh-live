@@ -164,10 +164,11 @@ being picked to serve the others: pass `with_ingress(false)` on
 
 Who shares a site is the *site rule's* call. The built-in `DirectLan` names
 the site after the node's public IPv4 address, and admits a member only
-while the session with it runs directly to a LAN address, or to a global
-IPv6 address in the node's own `/64`. An address cannot tell a LAN from a
-VPN, a cloud network, a container bridge, a shared Wi-Fi or a `/64` a
-provider shares between customers, so `DirectLan` admits members there too.
+while iroh's selected path to it runs directly to a LAN address, or to a
+global IPv6 address in the node's own `/64`. An address cannot tell a LAN
+from a VPN, a cloud network, a container bridge, a shared Wi-Fi or a `/64`
+a provider shares between customers, so `DirectLan` admits members there
+too.
 Pass your own `SiteRule` with `with_site_rule` when your app knows better,
 such as from a list of the devices at each office. A member's hint only
 says which site it claims, and the node picks its ingress only among the
@@ -190,11 +191,20 @@ A peer group rests on these assumptions:
   the remote member never published, all under that member's paths. In a
   room this covers the member's chat and values too. Reads fall back to
   the member only when the ingress stops serving, not when it stalls or
-  serves altered media; `Via::Direct` reads the member alone.
+  serves altered media; `Via::Direct` reads the member alone. A room reads
+  chat and values with `Via::Any` and has no `recheck_sites`, so an
+  ingress that stalls a remote member mutes that member's chat and values
+  at every member of the site that reads through it, and a member gets
+  them back for sure only by joining again without site forwarding.
 - Any member the site rule admits can make itself the ingress for any
   remote member it targets, since it can choose its endpoint id so that
-  it wins the pick. With `DirectLan`, anyone on the same network who holds
-  the ticket can so stand in for every remote member.
+  it wins the pick. With `DirectLan`, any member that can receive at an
+  address on the site's network, such as through a UDP forwarder there,
+  can so stand in for every remote member. Behind a NAT or proxy that
+  rewrites inbound source addresses into private space, such as rootless
+  container port publishing or a Kubernetes service with the `Cluster`
+  traffic policy, any member at all can. In a room, anyone who holds the
+  ticket is a member.
 - The ingress reads a remote member as any of its own reads, so through
   the media relays it trusts, not those the reader trusts.
 - A member whose hint names no site, including one with site forwarding
