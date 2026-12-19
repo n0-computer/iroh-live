@@ -3574,6 +3574,7 @@ dependencies = [
  "n0-tracing-test",
  "n0-watcher",
  "patchbay",
+ "rand",
  "tokio",
  "tokio-util",
  "tracing",

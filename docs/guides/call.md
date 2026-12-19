@@ -106,9 +106,11 @@ cancellation.
 ## Answering
 
 A peer rings while its side holds a ring for this node in the track
-`rings/<this node's id>`, a new number for every call, so a peer that hangs up
-and calls again at once rings again. Each callee reads only its own track,
-which no listing names, so a peer can only probe for an id it already knows.
+`rings/<this node's id>`, a new random number for every call, so a peer that
+hangs up and calls again at once rings again. No listing names the track, but
+any peer shown a side can ask for the track of an id it knows, and learns
+whether that side rings the peer now, and whether it rang or answered the peer
+during their current session, but nothing older.
 `CallService::next_ring()` waits for the first peer that rings, as in the
 program above, and `CallService::ringing()` watches every peer that rings now,
 for a list to pick from. `CallService::answer(peer)` takes one of their calls.

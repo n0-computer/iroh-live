@@ -21,10 +21,15 @@ programs. The rest of this page explains how both work.
 In a one-to-one call, each side publishes one broadcast at
 `live/<endpoint id>/call`, hidden from every peer at first, and subscribes to
 the other's. *Ringing* a peer shows this side to it and sets the peer's ring
-in the side's `rings/<peer id>` track, which only that peer reads, over its
-session with the caller. The peer answers by ringing back and subscribing to
-the caller's side, and hanging up hides the side again, which ends the peer's
-read.
+in the side's `rings/<peer id>` track, which that peer reads over its session
+with the caller. No listing names the track, but every peer shown the side can
+ask for it by the id of a peer it knows. It learns whether the caller rings
+that peer now, and whether it rang or answered that peer during the peer's
+current session with it, and nothing older: the track holds only its newest
+value, a random number while it rings, and goes once that peer has no call
+and no session with the caller. The peer answers by ringing back and
+subscribing to the caller's side, and hanging up hides the side again, which
+ends the peer's read.
 
 `iroh_live::calls::CallService` implements this, and the [call guide](call.md)
 shows the setup. Its `ticket()` names this side for a peer to call, and

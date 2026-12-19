@@ -8,10 +8,15 @@ use iroh::EndpointId;
 use iroh_live::{
     Audience, Grant, MediaRelayConfig, NodeConfig, PeerArea, Publication, ValueWriter, Via,
     calls::{CALL, Call, CallService, Error, HangUpReason, ring_track},
+    json,
     policy::{Open, Policy},
 };
 use iroh_live_node::test_util::{TestNode, eventually, routed, session_with, step};
-use moq_net::{SessionError, broadcast};
+use moq_net::{
+    SessionError, Timescale,
+    broadcast::{self, TracksEvent},
+    track,
+};
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher as _};
 
@@ -360,10 +365,17 @@ async fn calls_interoperate_with_a_raw_path_caller() {
     step("dial", raw.connect(b.node.endpoint().addr()))
         .await
         .expect("dial b");
+    // Unlisted, so a side that rings several peers names none of them.
     let side: Publication<ValueWriter<u64>> = raw
         .publish(CALL)
         .audience(Audience::peers([b.id()]))
-        .build_value(&ring_track(b.id()))
+        .build_with(|broadcast| {
+            let track = broadcast
+                .reserve_unlisted_track(ring_track(b.id()))
+                .ok_or(moq_net::Error::Duplicate)?
+                .accept(track::Info::default().with_timescale(Timescale::MILLI));
+            ValueWriter::from_track(track, json::snapshot::Config::default())
+        })
         .expect("publish the raw side");
     side.broadcast().update(&7).expect("ring b");
 
@@ -584,6 +596,144 @@ async fn a_relays_route_to_a_call_path_never_rings() {
 
     relay.shutdown().await;
     a.shutdown().await;
+}
+
+/// A media relay that announces a caller's own call path neither rings for it nor keeps it ringing.
+///
+/// The relay's copy of the side rings the callee. Only the caller's read
+/// over its own session rings, and its hang-up ends the ring while the
+/// relay's route stands.
+#[tokio::test]
+#[traced_test]
+async fn a_relays_route_to_a_callers_path_neither_rings_nor_keeps_it_ringing() {
+    let (a, b) = (Peer::start().await, Peer::start().await);
+    let relay = raw().await;
+    let path = a.calls.ticket().path().clone();
+    let forged: Publication<ValueWriter<u64>> = relay
+        .node
+        .publish_at(path.as_str())
+        .build_value(&ring_track(b.id()))
+        .expect("publish");
+    forged.broadcast().update(&7).expect("a forged ring");
+    let _link = b
+        .node
+        .attach_relay(MediaRelayConfig::iroh(relay.id()))
+        .expect("attach");
+    routed(&b.node, path.as_str()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !b.calls.ringing().get().contains(&a.id()),
+        "the relay's route rang"
+    );
+
+    let placed = ring(&a.calls, b.id());
+    rings(&b.calls, a.id(), true).await;
+    placed.abort();
+    rings(&b.calls, a.id(), false).await;
+
+    relay.shutdown().await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A callee finds no ring in the side's listing, and a probe of another callee's track reads only its newest value.
+///
+/// The probe shows whether the caller rings that peer now, and nothing of
+/// the rings before.
+#[tokio::test]
+#[traced_test]
+async fn a_callee_learns_nothing_of_another_callees_earlier_rings() {
+    let (a, b, c) = (
+        Peer::start().await,
+        Peer::start().await,
+        Peer::start().await,
+    );
+    for _ in 0..3 {
+        let placed = ring(&a.calls, b.id());
+        rings(&b.calls, a.id(), true).await;
+        placed.abort();
+        rings(&b.calls, a.id(), false).await;
+    }
+    let _ringing = ring(&a.calls, c.id());
+    rings(&c.calls, a.id(), true).await;
+    let side = step(
+        "c reads a's side",
+        c.node
+            .subscribe(a.calls.ticket().path().clone())
+            .via(Via::Direct),
+    )
+    .await
+    .expect("subscribe");
+    let side = side.broadcast();
+
+    let mut listing = side.tracks().expect("a listing");
+    loop {
+        match step("the listing", listing.next())
+            .await
+            .expect("a listing")
+        {
+            Some(TracksEvent::Added { name, .. }) => {
+                assert!(!name.starts_with("rings/"), "the listing names {name}");
+            }
+            Some(TracksEvent::Synced) | None => break,
+            Some(_) => {}
+        }
+    }
+
+    // From the oldest group a holds, which is all a reader may ask for.
+    let probe = side.track(&ring_track(b.id())).expect("a track");
+    let mut probe = step(
+        "c probes b's ring",
+        probe.subscribe(track::Subscription::default().with_ranges([track::Range::ALL])),
+    )
+    .await
+    .expect("subscribe");
+    let mut values = Vec::new();
+    let quiet = Duration::from_millis(500);
+    while let Ok(Ok(Some(mut group))) = tokio::time::timeout(quiet, probe.recv_group()).await {
+        while let Ok(Ok(Some(frame))) = tokio::time::timeout(quiet, group.read_frame()).await {
+            values.push(String::from_utf8_lossy(&frame.payload).into_owned());
+        }
+    }
+    assert_eq!(values, ["null"], "c read more than b's current ring");
+
+    for peer in [a, b, c] {
+        peer.shutdown().await;
+    }
+}
+
+/// A peer this node answered leaves no ring track once its call ended and its session closed, and rings again later.
+///
+/// Peers with fresh keys that call a node that answers everyone so leave
+/// nothing behind.
+#[tokio::test]
+#[traced_test]
+async fn an_answered_peer_that_left_leaves_no_ring_track() {
+    let (a, b) = (Peer::start().await, Peer::start().await);
+    let side = a.calls.side().consume();
+    let held = || side.track(&ring_track(b.id())).is_ok();
+    let (call_b, call_a) = connect(&b, &a).await;
+    assert!(held(), "the answer made b's ring track");
+
+    drop(call_a);
+    assert_eq!(
+        step("hang-up", call_b.ended()).await,
+        HangUpReason::Withdrawn
+    );
+    drop(call_b);
+    assert!(held(), "the open session keeps the track");
+    for session in a.node.sessions().get() {
+        session.close(SessionError::Cancel.into());
+    }
+    eventually("a drops b's ring track", || !held()).await;
+
+    let (again_b, again_a) = connect(&b, &a).await;
+    assert_eq!(again_a.peer(), b.id());
+    assert_eq!(again_b.peer(), a.id());
+    assert!(held(), "the second answer made the track again");
+
+    a.shutdown().await;
+    b.shutdown().await;
 }
 
 /// A node without a call service takes no call side, and a dropped service stops taking them.
