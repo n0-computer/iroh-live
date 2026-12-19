@@ -57,10 +57,9 @@ and what dropping each one leaves behind.
 
 ## Cargo features
 
-This section is the single list of the workspace's Cargo features. Most
-applications depend on `iroh-live` and pick features there. It passes each one
-through to the crates below it. The crates without a table here have no
-features.
+This section lists every Cargo feature of the workspace. Most applications
+pick features on `iroh-live`, which passes each one through to the crates
+below it. A crate without a table here has no features.
 
 ### iroh-live
 
@@ -111,62 +110,53 @@ The `crypto-*` features pick one rustls `CryptoProvider` for iroh's QUIC and
 TLS, its iroh relay and DNS clients, and moq's QUIC, WebTransport and media
 relay listeners. `iroh_live::crypto_provider` installs it as rustls's process
 default on first use, before an endpoint or a moq config is built, and every
-endpoint `MoqPreset`, `MinimalPreset` and `EndpointConfig` build runs on that
-same provider. A provider the process installed before is kept and used
-instead, and a warning names it if it is not the selected backend. Two such
-installs can come without the application asking: moq's own transports, as in
-a media relay built on moq-relay, install rind when they run first, and
-rustls installs ring on the first `ClientConfig::builder()` when it has only
-its `ring` feature on, as through reqwest's `rustls-tls`.
+endpoint that `MoqPreset`, `MinimalPreset` and `EndpointConfig` build runs on
+it. A provider that the process installed earlier is kept, with a warning
+when it is not the selected backend. Two such installs can happen without the
+application asking: moq's own transports install rind when they run first,
+as in a media relay built on moq-relay, and rustls installs ring on the first
+`ClientConfig::builder()` when it has only its `ring` feature, as through
+reqwest's `rustls-tls`.
 
-iroh seals its QUIC tokens with the first TLS 1.3 suite of the provider,
-under a 32-byte key. rind lists AES-128-GCM first on CPUs with AES
-instructions, so the rind that `crypto_provider` installs lists AES-256-GCM
-first. If the provider installed before lists a suite with a shorter key
-first, iroh gets a copy with AES-256-GCM moved to the front, and moq keeps
-the process default.
+iroh seals its QUIC tokens with the provider's first TLS 1.3 suite, under a
+32-byte key. rind lists AES-128-GCM first on CPUs with AES instructions, so
+the rind that `crypto_provider` installs lists AES-256-GCM first. When a
+provider installed earlier lists a suite with a shorter key first, iroh gets
+a copy with AES-256-GCM at the front, and moq keeps the process default.
 
-Features are additive, so a build can end up with more than one. aws-lc-rs
-wins over ring, as in iroh, and both win over rind. aws-lc-rs and ring offer
-the post-quantum X25519MLKEM768 key exchange first. Since `crypto-aws-lc-rs`
-is on by default, an app that asks for `crypto-ring` or `crypto-rind` still
-runs on aws-lc-rs unless it also sets `default-features = false`:
+Features are additive: aws-lc-rs wins over ring, as in iroh, and both win
+over rind. aws-lc-rs and ring offer the post-quantum X25519MLKEM768 key
+exchange first. Since `crypto-aws-lc-rs` is on by default, an app that picks
+`crypto-ring` or `crypto-rind` also sets `default-features = false`:
 
 ```toml
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-ring", "rcan", "mdns", "portmapper", "openh264", "full"] }
 ```
 
-`default-features = false` also turns `rcan`, `mdns`, `portmapper` and
-`openh264` off, so list them again, as above, if the app verifies or builds
-rcan chains, finds peers on the local network, wants port mappings or
-encodes and decodes H.264 where the host has no hardware codec.
+That also turns `rcan`, `mdns`, `portmapper` and `openh264` off, so list
+those the app needs again, as above.
 
-A build with none of the `crypto-*` features compiles no backend. It runs on
-the provider the application installs as rustls's process default before it
-binds an endpoint, such as one of its own. Without one, `crypto_provider`
-returns `None`, the presets set no provider, and binding the endpoint fails
-with iroh's `BindError::InvalidCryptoProvider`. Whether a bind works then
-depends on whether something installed a process default first, so an app
-that turns on no `crypto-*` feature installs its provider before it binds an
-endpoint.
+A build with none of the `crypto-*` features compiles no backend, and runs on
+the provider that the application installs as rustls's process default
+before it binds an endpoint. Without one, `crypto_provider` returns `None`,
+the presets set no provider, and the bind fails with iroh's
+`BindError::InvalidCryptoProvider`.
 
 Any crate in the graph that depends on iroh-live, iroh-live-node or
-iroh-live-relay with default features turns aws-lc-rs back on, so a library
-should depend on them with `default-features = false` and leave the backend
-to the app. The workspace's own dependencies do so, and each binary in the
-workspace names its backend: `irl` uses aws-lc-rs, the Raspberry Pi and
-Android demos use ring. Each binary names `mdns`, `portmapper` and
-`openh264` as well, which a library leaves to the app in the same way.
+iroh-live-relay with default features turns aws-lc-rs back on. So a library
+depends on them with `default-features = false`, and leaves the backend,
+`mdns`, `portmapper` and `openh264` to the app. The workspace's own
+dependencies do so, and each binary in the workspace names its backend:
+`irl` uses aws-lc-rs, and the Raspberry Pi and Android demos use ring.
 
 rind is compiled in only where something asks for it: `crypto-rind`, the
-`jwt` feature, whose verifier runs on moq-auth and moq-auth on rind, and
+`jwt` feature, whose verifier runs on moq-auth and so on rind, and
 iroh-live-relay, which embeds moq-relay. Without them an app's graph holds
-neither rind nor moq's own QUIC stack. JWTs are for bearer tokens, the ones
-browsers and other clients without an iroh key present; between iroh nodes
-rcan chains do that job without rind. `crypto-rind` builds neither ring nor
-aws-lc-rs, and needs no C toolchain for TLS. `crypto-ring` and
-`crypto-aws-lc-rs` need a C compiler, for ring and for aws-lc-sys.
-aws-lc-sys needs CMake only for FIPS, no-asm, sanitizer or bindgen builds.
+neither rind nor moq's own QUIC stack. JWTs are for clients without an iroh
+key, such as browsers, and between iroh nodes rcan chains need no rind.
+`crypto-rind` builds neither ring nor aws-lc-rs and needs no C toolchain for
+TLS, while `crypto-ring` and `crypto-aws-lc-rs` need a C compiler. aws-lc-sys
+needs CMake only for FIPS, no-asm, sanitizer or bindgen builds.
 
 iroh's `presets::N0` and `presets::Minimal` exist only with one of iroh's
 `tls-*` features, so a `crypto-rind` build does not have them. Use
@@ -225,51 +215,44 @@ define them:
 `moq-ext-access` keeps `rcan` off by default, since it does not assume a
 transport whose peers hold ed25519 keys. `iroh-live-relay` always builds the
 JWT and rcan verifiers. On `moq-ext-player`, `aec` is an alias of `playback`,
-which brings moq-audio's echo canceller; it is kept so that `aec` names the
-echo canceller on every crate that has one and `iroh-live`'s `aec` forwards
-to each.
+which brings moq-audio's echo canceller, so that `aec` names the echo
+canceller on every crate that has one.
 
 `moq-ext-publisher` and `moq-ext-player` encode and decode H.264 with their
-default features, in software where no hardware codec opens. Without `openh264`
-they need a hardware backend for it. They cannot open a device or draw until
-`capture`, `playback` or `render` is on. `moq-ext-sources` decodes MP4 files
-with whichever backends the build has, so its `file` feature does not turn
-OpenH264 on by itself. The `test-util` features hold test helpers and are not a
-public API.
+default features, in software where no hardware codec opens, and without
+`openh264` they need a hardware backend for it. They cannot open a device or
+draw until `capture`, `playback` or `render` is on. `moq-ext-sources` decodes
+MP4 files with whichever backends the build has, so its `file` feature does
+not turn OpenH264 on. The `test-util` features hold test helpers and are not
+a public API.
 
 ### qlog
 
 With `qlog` on, every endpoint bound with `MoqPreset` or `EndpointConfig`, or
-given `Congestion::transport_config`, writes one qlog file per QUIC connection
-into the directory the `QLOGDIR` environment variable names. The variable is
-read, and the directory created, when the transport config is built: as
-`EndpointConfig::bind` binds, or as `MoqPreset` is applied to a builder.
-Without `QLOGDIR` nothing is written, and setting it later has no effect on an
-endpoint already built.
+given `Congestion::transport_config`, writes one qlog file per QUIC
+connection into the directory that the `QLOGDIR` environment variable names.
+The variable is read, and the directory created, when the transport config
+is built, as `EndpointConfig::bind` binds or as `MoqPreset` is applied to a
+builder. Setting it later has no effect on an endpoint already built.
 `iroh-live`, `irl` (`iroh-live-cli`) and `iroh-live-relay` forward the
-feature. The media relay traces its iroh connections, but not the browsers'.
+feature, and the media relay traces its iroh connections but not the
+browsers'.
 
 Each file is named `iroh-live-<unix ms>-<connection id>-<client|server>.qlog`.
-The connection id is the client's first destination id, so the client and
-server files of one connection share it, and you can pair the two ends. Tools
-such as [qvis](https://qvis.quictools.info/) show the packets, losses,
-congestion window and RTT, and so where a stalled connection stops sending.
+The connection id is the client's first destination id, so the two files of
+one connection share it. Tools such as [qvis](https://qvis.quictools.info/)
+show the packets, losses, congestion window and RTT, and so where a stalled
+connection stops sending.
 
 ```sh
 cargo install --path iroh-live-cli --features qlog
 QLOGDIR=./qlog irl publish
 ```
 
-Disk use has no limit. The trace logs every packet each side sends and
-receives, so a file is about as large as the data of its connection, and
-nothing rotates, caps or deletes the files. A publisher that sends 3 Mbit/s
-writes about 1.3 GB per hour for each subscriber. Set `QLOGDIR` only while
-you diagnose, and do not leave it set on a long-running node.
-
-Two more things to know before you turn it on:
-
-- `QLOGDIR` is a shared name. quiche, ngtcp2 and curl read it too, so a
-  `QLOGDIR` set for one of them in a shell profile or service unit also
-  starts the traces here.
-- The traces hold the peers' IP addresses. Check that before you attach one
-  to a public issue.
+Nothing limits, rotates or deletes the files, and each one is about as large
+as the data of its connection: a publisher that sends 3 Mbit/s writes about
+1.3 GB per hour for each subscriber. Set `QLOGDIR` only while you diagnose.
+quiche, ngtcp2 and curl read `QLOGDIR` too, so a value set for one of them in
+a shell profile or service unit also starts the traces here. The traces hold
+the peers' IP addresses, so check them before you attach one to a public
+issue.

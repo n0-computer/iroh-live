@@ -21,14 +21,13 @@ broadcast.set_audio(microphone, AudioEncoding::voice())?;
 ```
 
 `VideoSource::camera` opens a camera at its default mode, and
-`VideoSource::screen` opens the main screen at its own size.
-`VideoSource::capture` takes a full `capture::Config` instead, and
-`screen_source()` returns the capture source that `screen` opens, for a
-config of your own. Each one opens the device and fails if it cannot. On
-Linux with the `pipewire` feature, the default camera is PipeWire's, which
-other applications can share. On Wayland, the screen is the one the user
-picks in the desktop portal. The size and frame rate in a `capture::Config`
-are hints, and the device picks its nearest mode.
+`VideoSource::screen` the main screen at its own size. Each opens the device
+and fails if it cannot. `VideoSource::capture` takes a full
+`capture::Config` instead, whose size and frame rate are hints that the
+device meets with its nearest mode, and `screen_source()` returns the capture
+source that `screen` opens. On Linux with the `pipewire` feature, the default
+camera is PipeWire's, which other applications can share, and on Wayland the
+screen is the one the user picks in the desktop portal.
 
 `AudioSource::microphone` only checks that the device exists. The microphone
 opens once `set_audio` runs, and a failure then shows in
@@ -52,12 +51,11 @@ broadcast
 # }
 ```
 
-The options also cancel the echo of a speaker in the microphone they open,
-with `OpenOpts::with_echo_cancellation(Some(&speaker))` and the `aec`
-feature, as the [call tutorial](../guides/call-app.md) does. The broadcast
-keeps the last options a spec gave, so a later spec without options opens
-its sources the same way. Options in a later spec replace the kept ones as
-a whole.
+With the `aec` feature, `OpenOpts::with_echo_cancellation(Some(&speaker))`
+also cancels the speaker's echo in the microphone, as the
+[call tutorial](../guides/call-app.md) does. The broadcast keeps the last
+options a spec gave for later specs without options, and new options replace
+the kept ones as a whole.
 
 ## Change the source while live
 
@@ -75,14 +73,12 @@ broadcast.set_media("cam:2".parse::<VideoSourceSpec>()?).await?;
 ```
 
 When two calls overlap, the last call wins, whichever opens its device
-first. The broadcast keeps the sources it encodes, and `video_source()` and
-`audio_source()` return them, for example to draw a preview from the frames
-of `video_source()`.
+first. `video_source()` and `audio_source()` return the sources the broadcast
+encodes, for example to draw a preview from the video frames.
 
 `VideoSourceSpec::open` opens one source by its specifier without a
-broadcast, for a source of your own. `moq_ext_sources::VideoSwitch` swaps
-the input of one fixed-format source, for code that keeps a source outside
-a broadcast.
+broadcast, and `moq_ext_sources::VideoSwitch` swaps the input of one
+fixed-format source, for code that keeps a source outside a broadcast.
 
 ## Push your own frames
 
@@ -94,9 +90,8 @@ keyframe on every rendition.
 An application with its own audio device, such as a game engine, pushes
 from the device's callback through `AudioSource::ring(format)`. The
 `AudioRing` it returns takes interleaved `f32` samples and never allocates,
-locks or blocks. A packet that does not fit is refused whole, and shows
-downstream as a gap in the timestamps, as does a jump in the timestamps
-the application pushes, such as a stream paused and resumed:
+locks or blocks. A packet that does not fit is refused whole. Downstream it
+shows as a gap in the timestamps, as does a pause in the pushed timestamps:
 
 ```rust
 # use iroh_live::media::{AudioFormat, AudioSource, PushError, audio};
@@ -119,18 +114,17 @@ match ring.push(&samples, at) {
 # }
 ```
 
-A video source keeps only the newest frame: a push replaces a frame that
-no reader has taken yet, so a render loop can push at its own rate without
-building a queue. A reader that samples on a schedule of its own, such as a
-sender with fixed slots, calls `VideoFrames::newest_at(at)`. It waits until
-`at` and returns the newest frame with the instant it entered the source,
-from a camera, a screen or a push source alike.
+A video source keeps only the newest frame, so a render loop can push at its
+own rate without building a queue. A reader on a schedule of its own, such as
+a sender with fixed slots, calls `VideoFrames::newest_at(at)`, which waits
+until `at` and returns the newest frame with the instant it entered the
+source.
 
 ## Publish a file without a decoder
 
 By default, a `file:` source publishes the file's H.264 and AAC as they are
-stored. This passthrough costs no CPU and keeps the file's quality, but it
-has limits:
+stored. This passthrough costs no CPU and keeps the file's quality, with
+these limits:
 
 - It publishes one rendition at the file's size and bitrate, and nothing
   adapts the bitrate to the path.
@@ -139,19 +133,18 @@ has limits:
   unanswered.
 - There are no decoded pictures for a preview.
 
-`--reencode`, and in Rust any encoding in the spec, remove these limits,
-at the cost of a decode and an encode. In `irl`, every flag that only an encoder
+`--reencode`, and in Rust any encoding in the spec, remove these limits at
+the cost of a decode and an encode. In `irl`, every flag that only an encoder
 acts on turns it on, such as `--renditions`, `--codec` or `--bitrate`, and so
 does `--preview`. `--no-reencode` insists on passthrough and fails on such a
-flag instead.
+flag.
 
-Both ways take H.264 video and AAC audio only. A passed-through file
-publishes whichever of its tracks is H.264 or AAC, and leaves the other out:
-its slot shows the reason in `status()`. A file without video publishes its
-audio alone.
+Both ways take H.264 video and AAC audio only. A file publishes whichever of
+its tracks is H.264 or AAC and leaves the other out, with the reason in its
+slot of `status()`, so a file without video publishes its audio alone.
 
-For finer control, `MediaFile::open` reads the file's index, and `info()`
-reports its codecs, size, rate and GOP. `MediaFile::encoded_video` and
+For finer control, `MediaFile::open` reads the file's sample index, and
+`info()` reports its codecs, size, rate and GOP. `MediaFile::encoded_video` and
 `MediaFile::encoded_audio` read the file's H.264 and AAC as they are, for
 `set_encoded_video` and `set_encoded_audio`, and `MediaFile::video` and
 `MediaFile::audio` decode it into sources for `set_video` and `set_audio`.

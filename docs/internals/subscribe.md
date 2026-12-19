@@ -2,27 +2,29 @@
 
 `moq_ext_player::RemoteBroadcast` reads a broadcast's catalog and holds the
 subscription. `RemoteBroadcast::play` starts a `Player`, which owns its
-decoders, its playout clock, its rendition choice and its statistics. Two
+decoders, its playout clock, its rendition choice and its statistics, so two
 players of one broadcast are two separate playbacks. Decoding is upstream:
 `moq_video::decode::Consumer` and `moq_audio::decode::Consumer` pick a backend
 from the catalog entry and return frames. This crate adds rendition selection,
-the decoder swap, and the [playout clock](playout.md). The code is in
+the decoder swap and the [playout clock](playout.md), in
 `moq-ext-player/src/remote.rs` and `moq-ext-player/src/player/`.
 
 ## Opening a broadcast
 
 Every constructor starts reading the catalog and returns at once. `catalog()`
-watches an `Option<Arc<Catalog>>` that reads `None` until the first catalog
-arrives. A background task follows the catalog track and publishes each
-update.
+watches an `Option<Arc<Catalog>>`, which reads `None` until the first catalog
+arrives, and a background task publishes each update of the catalog track.
 
 `RemoteBroadcast::from_consumers(stream)` reads each broadcast consumer a
 stream yields, in turn, and closes when the stream ends. Players see each new
 consumer as a new generation of the broadcast instead of an end.
-`SubscriptionExt::remote_broadcast` feeds it `Subscription::broadcasts()`,
-so the player moves wherever the subscription moves and closes with it, and
-`RoomExt::remote_broadcast` builds a room member's broadcast the same way. The node asks
-its route table again 100 ms after a route goes (see
+`subscription.remote_broadcast()`, from `iroh_live::media::SubscriptionExt`,
+feeds it `Subscription::broadcasts()`, so the player moves wherever the
+subscription moves and closes with it, whether the subscription came from
+`Node::subscribe_ticket`, a room or `Node::subscribe`. It also attaches the
+serving link's measurements, see [Adaptive rendition switching](adaptive.md).
+`RoomExt::remote_broadcast` builds a room member's broadcast the same way.
+The node asks its route table again 100 ms after a route goes (see
 [The node and its transport](transport.md#one-route-table-fed-by-every-link)).
 `RemoteBroadcast::from_local(&broadcast)` reads a `LocalBroadcast`
 in-process, without a transport.
@@ -32,13 +34,6 @@ renditions best first: enabled, then by `preference`, picture size and bitrate.
 `video_rendition(&catalog, name)` looks one up, with an error that lists the
 renditions the catalog has.
 
-`subscription.remote_broadcast()`, from `iroh_live::media::SubscriptionExt`,
-builds the `RemoteBroadcast` with `from_consumers` over
-`Subscription::broadcasts()`, so it moves only where the subscription may
-and closes with it, and attaches the serving link's measurements, whether the subscription came from
-`Node::subscribe_ticket`, a room or `Node::subscribe`. See
-[Adaptive rendition switching](adaptive.md).
-
 ## Video decoding
 
 A player runs three tasks. The selector (`select.rs`) turns the rendition mode,
@@ -46,12 +41,12 @@ the catalog and the network into the rendition that should play. The video
 supervisor (`video_task.rs`) keeps one decoder playing and at most one
 replacement warming up. The audio task (`audio.rs`) decodes into the output.
 
-Each decoder is read by its own task, which calls `decode::Consumer::read()` in
-a plain loop and forwards frames over a bounded channel two frames deep
-(`READ_AHEAD`). The supervisor selects over that channel and its control
-signals. The read cannot be an arm of the supervisor's `select!`: dropping a
-`read` future poisons the decoder, and a `select!` drops every arm it does not
-pick.
+Each decoder has its own reader task, which calls `decode::Consumer::read()`
+in a plain loop and forwards frames over a channel two frames deep
+(`READ_AHEAD`), and the supervisor selects over that channel and its control
+signals. The read cannot be an arm of the supervisor's `select!`, since a
+`select!` drops every arm it does not pick, and dropping a `read` future
+poisons the decoder.
 
 An access unit the decoder refuses is skipped. After a skipped group or a
 truncated access unit, a decoder refuses every picture until the next keyframe.
@@ -85,56 +80,51 @@ An automatic step down does not overlap the two decoders. See
 [Adaptive rendition switching](adaptive.md#the-decision).
 
 `Player::set_rendition(mode)` changes the `RenditionMode` and returns at once.
-To wait until a rendition is on screen, wait on `Player::status()` for its
-`rendition`.
-
 `Player::status()` watches a `PlayerStatus`: each slot's state, the mode, the
-rendition on screen, the one warming up (`switching_to`), why the last switch
-or pin failed (`switch_error`), and the decoder backend running.
+`rendition` on screen, the one warming up (`switching_to`), why the last
+switch or pin failed (`switch_error`), and the decoder backend running. To
+wait until a rendition is on screen, wait for its `rendition` there.
 
 ## Frame delivery
 
-Decoded frames land in a latest-wins slot. `Player::video_frames()` returns a
-`VideoFrames` handle onto it. Every call returns another handle onto the same
-stream, which survives rendition switches and decoder changes. Each handle
-keeps its own cursor, so two readers both see the current picture. A reader
-that falls behind skips to the newest one. `try_next()` polls without blocking,
-for a render loop, and `next().await` waits for a picture newer than the last
-one the handle read.
+Decoded frames land in a latest-wins slot. Each `Player::video_frames()` call
+returns another `VideoFrames` handle onto it, which survives rendition
+switches and decoder changes. Each handle keeps its own cursor, so two
+readers both see the current picture, and a reader that falls behind skips
+to the newest one. `try_next()` polls without blocking, for a render loop,
+and `next().await` waits for a picture newer than the last one the handle
+read.
 
-Each presented picture's `PlayoutTiming` (`arrived_at`, `decoded_at`, `presented_at`)
-goes into a log of the last 512, which `Player::video_timing(timestamp)`
-searches.
-`PlayoutTiming::decode_time()` is the span from `arrived_at` to `decoded_at`, and
-`queued()` the span the playout clock held the picture.
+Each presented picture's `PlayoutTiming` goes into a log of the last 512,
+which `Player::video_timing(timestamp)` searches. `arrived_at` is when the
+access unit behind the picture landed on this node, as the decoder reports
+it, `decode_time()` the span from there to `decoded_at`, and `queued()` the
+span the playout clock held the picture before `presented_at`.
 `Player::video_backlog(capacity)` returns a `VideoBacklog`, whose `take()`
 returns every picture presented since the last take, with its timing. A
 capacity of 1 keeps only the newest, for a consumer that samples at its own
 rate.
-`arrived_at` comes from the decoder, which reports when the access unit behind
-each picture landed on this node.
 
 ## Audio playback
 
-`PlayerConfig::audio` takes an `AudioMode`. `AudioMode::Play(engine)` (the
-`playback` feature) plays on a `moq_audio::playback::Engine`. The
-application opens the engine with `Engine::open(config)` and passes a clone
-to every `PlayerConfig` that should play there, so several players share one
-device stream. The engine lists and switches devices. `AudioMode::Decode`
-still decodes, for `Player::audio_frames`, headless use and tests, but
-nothing paces the audio. `AudioMode::play_or_decode` takes an
-`Option<Engine>` and returns `Play` for `Some` and `Decode` for `None`, for an
-application whose speaker may fail to open. `AudioMode::Off`, the default,
-does not subscribe to audio at all.
+`PlayerConfig::audio` takes an `AudioMode`:
+
+- `AudioMode::Play(engine)`, with the `playback` feature, plays on a
+  `moq_audio::playback::Engine`, which lists and switches devices. Pass a
+  clone of one engine to every player that should share the device stream.
+- `AudioMode::Decode` decodes without a speaker, for `Player::audio_frames`,
+  headless use and tests, and nothing paces the audio.
+- `AudioMode::play_or_decode(engine)` returns `Play` for `Some` and `Decode`
+  for `None`, for an application whose speaker may fail to open.
+- `AudioMode::Off`, the default, does not subscribe to audio at all.
 
 The audio task plays the first audio rendition. It writes frames straight to
-its sink and reports how much audio is queued ahead of the speaker to the
-playout clock on every frame. `Player::set_volume` sets the level.
+its sink, and on every frame reports to the playout clock how much audio is
+queued ahead of the speaker. `Player::set_volume` sets the level.
 `PlaybackStats::audio` carries the buffered duration, the latest peak, and the
-RMS level of the last 100 ms of decoded audio, which the task measures with or
-without a speaker. The task reopens when the broadcast moves to a new route.
-A track that ended or never opened is tried again when the catalog changes,
-and every two seconds.
+RMS level of the last 100 ms, with or without a speaker. The task reopens
+when the broadcast moves to a new route, and tries a track that ended or
+never opened again when the catalog changes, and every two seconds.
 
 ## Player configuration
 
@@ -146,10 +136,11 @@ let config = PlayerConfig::default().with_audio(AudioMode::Play(engine));
 
 It carries the `rendition` mode, the `latency`, the `audio` mode, the
 `decoder` backend, and the `adaptation` thresholds and timers. `latency` is
-moq-mux's `Delay { min, max }`, the range each subscription asks for. The playout clock holds each
-picture for at least `min`, and longer when the catalog's `delay` or the
-measured audio jitter asks for it. Upstream drops groups older than `max`.
-`DEFAULT_LATENCY` holds for at least 100 ms and skips past 150 ms.
+moq-mux's `Delay { min, max }`, the range each subscription asks for. The
+playout clock holds each picture for at least `min`, and longer when the
+catalog's `delay` or the measured audio jitter asks for it, and upstream
+drops groups older than `max`. `DEFAULT_LATENCY` holds for at least 100 ms
+and skips past 150 ms.
 
 `Player::set_latency` and `Player::set_decoder` change a running player. Each
 opens a new video decoder behind the picture, which takes over once it has
