@@ -1,30 +1,22 @@
 //! One-to-one calls between two nodes.
 //!
-//! Each node publishes one broadcast with its side of every call: its camera
-//! and microphone, for example. [`CallService`] publishes it as [`CALL`] at the
-//! node's spot in its home peer area, `live/<its id>/call` by default, and hides it
-//! from every peer at first. To *ring* a peer, the node shows its side to
-//! that peer and dials it. The peer sees the side appear and answers by
+//! Each node publishes one broadcast with its side of every call, such as its
+//! camera and microphone. [`CallService`] publishes it as [`CALL`] at the
+//! node's spot in its home area, `live/<its id>/call` by default, hidden from
+//! every peer. To *ring* a peer, the node shows the side to that peer, lists
+//! the peer in the side's [`RINGS`] track, and dials it. The peer answers by
 //! ringing back and subscribing to the caller's side, and the caller
 //! subscribes to the answerer's side in turn. Two peers that call each other
 //! at the same moment end up with one [`Call`] on each side.
 //!
-//! Only a side that arrives over a direct session with the caller rings. A
-//! media relay could announce any path, so a path it announces never rings.
-//! Both nodes have to use the same home area, since each looks for the
-//! other's side in its own.
+//! While the service runs, it reads the side of each peer that holds a
+//! session with the node, over that session only. The read is what lets the
+//! peer announce its side into the node, and only such a read rings, so a
+//! media relay cannot ring the node for anyone. Both nodes have to use the
+//! same home area, since each looks for the other's side in its own.
 //!
-//! A peer announces into a node only what the node reads from it, or what
-//! the node's policy grants. So while the service runs, it reads the side of
-//! each peer that holds a session with the node, which lets that peer, and
-//! only it, announce its side, and nothing else. That read goes over the
-//! session only, so it never dials, waits for the side, and ends with the
-//! session. Once the service ends, no peer can ring the node. A node in the
-//! media relay role reads no peer's side, so no peer can ring it.
-//!
-//! After a call ends, the peer rings this node again only once its side
-//! disappears from this node and appears again. A side that stays visible
-//! across the hang-up does not ring.
+//! Each ring has its own epoch in [`RINGS`], so a peer that hangs up and calls
+//! again at once rings again, while the ring this node hung up on does not.
 //!
 //! ```no_run
 //! use iroh_live::{Node, calls::CallService};
@@ -54,17 +46,20 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet, btree_map},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, BroadcastTicket, Grant, Node, Publication, Session, Subscription, Via,
-    WeakPublication,
+    Audience, BroadcastTicket, Grant, Node, Publication, Session, Subscription, ValueWriter, Via,
+    WeakPublication, json,
 };
 use moq_net::{
-    Path, Prefix, Prefixes, broadcast,
-    origin::{self, RouteEvent, RouteKind},
+    Path, Prefix, Prefixes, StreamError, broadcast,
+    origin::{self, RouteKind},
 };
 use n0_error::{e, stack_error};
 use n0_future::task::AbortOnDropHandle;
@@ -75,6 +70,20 @@ use tracing::{debug, info, warn};
 
 /// The broadcast name of a call side, as `irl call` and the Android demo use it.
 pub const CALL: &str = "call";
+
+/// The track in a call side that lists the peers its node rings.
+///
+/// It holds the latest value as JSON: a map from each rung peer's endpoint
+/// id to the epoch of the ring, a number that is new for every ring. A peer
+/// rings only while its side lists this node, so a side without the track
+/// never rings.
+pub const RINGS: &str = "rings";
+
+/// What [`RINGS`] holds.
+type Rings = BTreeMap<EndpointId, u64>;
+
+/// The epoch of the next ring of any service in the process, so no two rings share one.
+static NEXT_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// Why a call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,10 +109,9 @@ pub enum Error {
     NotAnswered { peer: EndpointId },
     /// This node does not let the peer publish its side into it.
     ///
-    /// The side lies in the peer's spot in the home area, which a read always
-    /// claims, so this happens only when the peer already holds as many
-    /// claimed paths at this node as it may. `publish_prefixes` lists where
-    /// the peer may publish now.
+    /// A read always claims the side's path, so this happens only when the
+    /// peer already holds as many claimed paths at this node as it may.
+    /// `publish_prefixes` lists where the peer may publish now.
     #[error(
         "this node does not let {} publish its call side at {path}",
         peer.fmt_short()
@@ -126,14 +134,14 @@ pub enum Error {
 struct CallState {
     /// Who this node's side is offered to.
     audience: BTreeSet<EndpointId>,
-    /// Peers whose side this node sees over a direct session with them.
-    visible: BTreeSet<EndpointId>,
-    /// Calls being placed.
-    pending: BTreeSet<EndpointId>,
+    /// Calls being placed, each with the epoch of its ring, which [`RINGS`] lists.
+    pending: Rings,
     /// Calls in progress.
     active: BTreeSet<EndpointId>,
-    /// Peers that were hung up on, until they withdraw their side.
-    ended: BTreeSet<EndpointId>,
+    /// The epoch that each peer's side lists for this node, with the session the side is read over.
+    offers: BTreeMap<EndpointId, (usize, Option<u64>)>,
+    /// The epoch of each peer's ring that this node hung up on, which rings no more.
+    ended: Rings,
     /// Dials started by ringing a peer.
     dialing: BTreeMap<EndpointId, AbortOnDropHandle<()>>,
 }
@@ -141,15 +149,28 @@ struct CallState {
 impl CallState {
     /// Returns the peers that ring, as [`CallService::ringing`] describes.
     fn ringing(&self) -> BTreeSet<EndpointId> {
-        self.visible
+        self.offers
             .iter()
-            .filter(|&peer| {
-                !self.pending.contains(peer)
+            .filter_map(|(&peer, &(_, epoch))| Some((peer, epoch?)))
+            .filter(|(peer, epoch)| {
+                !self.pending.contains_key(peer)
                     && !self.active.contains(peer)
-                    && !self.ended.contains(peer)
+                    && self.ended.get(peer) != Some(epoch)
             })
-            .copied()
+            .map(|(peer, _)| peer)
             .collect()
+    }
+
+    /// Returns the epoch that `peer`'s side lists for this node.
+    fn offer(&self, peer: EndpointId) -> Option<u64> {
+        self.offers.get(&peer).and_then(|&(_, epoch)| epoch)
+    }
+
+    /// Forgets the ring this node hung up on once `peer`'s side no longer lists it.
+    fn forget_ended(&mut self, peer: EndpointId) {
+        if self.ended.get(&peer).copied() != self.offer(peer) {
+            self.ended.remove(&peer);
+        }
     }
 }
 
@@ -160,18 +181,24 @@ struct Inner {
     ///
     /// Owns a clone of the side's [`Publication`], which keeps it published.
     offer_side: Box<dyn Fn(BTreeSet<EndpointId>) + Send + Sync>,
+    /// The side's [`RINGS`] track.
+    rings: ValueWriter<Rings>,
     /// The peers that ring, as [`CallState::ringing`] derives them.
     ringing: Watchable<BTreeSet<EndpointId>>,
     /// Cancelled once the service ends.
     closed: CancellationToken,
     state: Mutex<CallState>,
-    /// Keeps the announce watcher and the reads of the peers' sides alive for as long as the service is.
+    /// Keeps the reads of the peers' sides alive for as long as the service is.
     task: OnceLock<AbortOnDropHandle<()>>,
 }
 
 impl Inner {
-    /// Updates the ringing set from `state`.
-    fn update_ringing(&self, state: &CallState) {
+    /// Publishes what `state` derives: the rings of this node, and the peers that ring it.
+    fn sync(&self, state: &CallState) {
+        // Fails once the side closed, when no peer can read the track anyway.
+        if let Err(err) = self.rings.update(&state.pending) {
+            debug!(error = %err, "could not update the rings");
+        }
         let now = state.ringing();
         let before = self.ringing.get();
         if now == before {
@@ -181,6 +208,19 @@ impl Inner {
             debug!(peer = %peer.fmt_short(), "ringing");
         }
         self.ringing.set(now).ok();
+    }
+
+    /// Sets the epoch that `peer`'s side lists for this node, as read over session `session`.
+    ///
+    /// Does nothing once that read ended, so a read cancelled as it reports leaves no ring.
+    fn offered(&self, peer: EndpointId, session: usize, epoch: Option<u64>) {
+        let mut state = self.lock();
+        match state.offers.get_mut(&peer) {
+            Some(offer) if offer.0 == session => offer.1 = epoch,
+            _ => return,
+        }
+        state.forget_ended(peer);
+        self.sync(&state);
     }
 
     /// Returns the open session with `peer`, if there is one.
@@ -242,7 +282,7 @@ impl Inner {
 #[debug("CallService({})", inner.node.id().fmt_short())]
 pub struct CallService<B> {
     inner: Arc<Inner>,
-    side: Publication<B>,
+    side: Publication<(ValueWriter<Rings>, B)>,
 }
 
 impl<B> Clone for CallService<B> {
@@ -261,12 +301,11 @@ impl<B> CallService<B> {
     /// serves every call in turn, so a camera and a preview keep running
     /// between calls.
     ///
-    /// Any peer the node's policy admits can ring it while the service runs:
-    /// the service lets each peer with a session announce its side, as the
-    /// [module docs](self) describe. A node in the
-    /// [media relay role](crate::NodeConfig::with_media_relay_role) receives
-    /// no calls: it accepts no sessions, and reads no side over the sessions
-    /// it dials, since its route table is often a cluster's shared origin.
+    /// Any peer the node's policy admits can ring it while the service runs.
+    /// A node in the [media relay role](crate::NodeConfig::with_media_relay_role)
+    /// receives no calls: it accepts no sessions, and reads no side over the
+    /// sessions it dials, since its route table is often a cluster's shared
+    /// origin.
     ///
     /// # Errors
     ///
@@ -283,7 +322,14 @@ impl<B> CallService<B> {
             + Sync
             + 'static,
     {
-        let side: Publication<B> = node.publish(CALL).audience(Audience::peers([])).build()?;
+        let side = node
+            .publish(CALL)
+            .audience(Audience::peers([]))
+            .build_with(|broadcast| {
+                let rings = ValueWriter::new(broadcast, RINGS)?;
+                let body = B::try_from(broadcast.clone())?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>((rings, body))
+            })?;
         let offered = side.clone();
         let offer_side = move |peers| {
             if let Err(err) = offered.set_audience(Audience::Peers(peers)) {
@@ -293,6 +339,7 @@ impl<B> CallService<B> {
         let inner = Arc::new(Inner {
             node: node.clone(),
             offer_side: Box::new(offer_side),
+            rings: side.broadcast().0.clone(),
             ringing: Watchable::new(BTreeSet::new()),
             closed: CancellationToken::new(),
             state: Mutex::new(CallState::default()),
@@ -308,17 +355,16 @@ impl<B> CallService<B> {
     /// Returns this node's side of every call, to fill with tracks.
     #[must_use]
     pub fn side(&self) -> &B {
-        self.side.broadcast()
+        &self.side.broadcast().1
     }
 
     /// Rings `peer`: shows it this node's side, and dials it if no session exists.
     ///
-    /// Returns at once, and ringing a peer twice does nothing more. The peer
-    /// sees the side appear and can [`answer`](Self::answer). Does nothing
-    /// once the service ended. Must run inside a Tokio runtime.
+    /// Returns at once, and ringing a peer twice does nothing more. Does
+    /// nothing once the service ended. Must run inside a Tokio runtime.
     fn ring(&self, peer: EndpointId) {
-        // The audience changes under the state lock, as in `withdraw`, so a
-        // ring and a hang-up at once cannot lose either update.
+        // Under the state lock, as in `withdraw`, so a ring and a hang-up at
+        // once cannot lose either audience.
         let mut state = self.inner.lock();
         if self.inner.closed.is_cancelled() {
             return;
@@ -326,8 +372,8 @@ impl<B> CallService<B> {
         if state.audience.insert(peer) {
             (self.inner.offer_side)(state.audience.clone());
         }
-        // A session that is closing does not count, or a ring right after a
-        // hang-up would skip the redial.
+        // A closing session does not count, or a ring right after a hang-up
+        // would skip the redial.
         let connected = self.inner.session_with(peer).is_some();
         if connected || state.dialing.contains_key(&peer) {
             return;
@@ -381,11 +427,10 @@ impl<B> CallService<B> {
 
     /// Returns the peers that ring this node now, as they change.
     ///
-    /// A peer rings while this node sees its side, it is in no call with this
-    /// node, and no call with it has ended since its side last appeared. A peer
-    /// leaves the set when it hides its side before an answer, and when this
-    /// node answers or calls it. [`Call::ended`] reports how a call in
-    /// progress ends.
+    /// A peer rings while its side lists this node in [`RINGS`], it is in no
+    /// call with this node, and this node did not hang up on that ring. A
+    /// peer leaves the set when it stops ringing, and when this node answers
+    /// or calls it. [`Call::ended`] reports how a call in progress ends.
     #[must_use]
     pub fn ringing(&self) -> n0_watcher::Direct<BTreeSet<EndpointId>> {
         self.inner.ringing.watch()
@@ -427,21 +472,23 @@ impl<B> CallService<B> {
         self.inner.closed.cancelled().await;
     }
 
-    /// Marks a call with `peer` as being placed.
+    /// Marks a call with `peer` as being placed, with a new ring.
     fn begin(&self, peer: EndpointId, must_ring: bool) -> Result<Pending, Error> {
         let mut state = self.inner.lock();
         // Checked under the lock, as the commit in `subscribe` is.
         if self.inner.closed.is_cancelled() {
             return Err(e!(Error::Closed));
         }
-        if state.active.contains(&peer) || state.pending.contains(&peer) {
+        if state.active.contains(&peer) || state.pending.contains_key(&peer) {
             return Err(e!(Error::AlreadyInCall { peer }));
         }
         if must_ring && !state.ringing().contains(&peer) {
             return Err(e!(Error::NotRinging { peer }));
         }
-        state.pending.insert(peer);
-        self.inner.update_ringing(&state);
+        state
+            .pending
+            .insert(peer, NEXT_EPOCH.fetch_add(1, Ordering::Relaxed));
+        self.inner.sync(&state);
         Ok(Pending {
             inner: self.inner.clone(),
             peer,
@@ -451,10 +498,9 @@ impl<B> CallService<B> {
 
     /// Subscribes to `peer`'s side, which the peer shows this node once it answers.
     ///
-    /// Reads only over a session with the peer. A peer shows its side only to
-    /// the peers it rings, so no media relay has it. A call that is not
-    /// answered thus fails once the session ends, and never waits for a media
-    /// relay.
+    /// Reads over a session with the peer only, since no media relay has a
+    /// side shown to single peers. So a call that is not answered fails once
+    /// the session ends.
     async fn subscribe(&self, mut pending: Pending, peer: EndpointId) -> Result<Call, Error> {
         let path = self.inner.node.path_for(peer, CALL)?;
         let read = self.inner.node.subscribe(path).via(Via::Direct);
@@ -485,7 +531,7 @@ impl<B> CallService<B> {
         }
         state.pending.remove(&peer);
         state.active.insert(peer);
-        self.inner.update_ringing(&state);
+        self.inner.sync(&state);
         pending.connected = true;
         info!(peer = %peer.fmt_short(), "call connected");
         Ok(Call {
@@ -513,15 +559,14 @@ impl Drop for Pending {
         }
         let mut state = self.inner.lock();
         self.inner.withdraw(self.peer, &mut state);
-        self.inner.update_ringing(&state);
+        self.inner.sync(&state);
         debug!(peer = %self.peer.fmt_short(), "call attempt dropped");
     }
 }
 
 /// A call in progress.
 ///
-/// Dropping it, or [`hang_up`](Self::hang_up), ends the call. The
-/// [module docs](self) explain when the peer can ring again.
+/// Dropping it, or [`hang_up`](Self::hang_up), ends the call.
 #[derive(derive_more::Debug)]
 #[must_use = "dropping a `Call` hangs up"]
 #[debug("Call({})", peer.fmt_short())]
@@ -580,41 +625,43 @@ impl Drop for Call {
         let mut state = self.inner.lock();
         self.inner.withdraw(self.peer, &mut state);
         state.active.remove(&self.peer);
-        if state.visible.contains(&self.peer) {
-            state.ended.insert(self.peer);
+        // The peer's side may still list the ring this call answered.
+        if let Some(epoch) = state.offer(self.peer) {
+            state.ended.insert(self.peer, epoch);
         }
-        self.inner.update_ringing(&state);
+        self.inner.sync(&state);
         info!(peer = %self.peer.fmt_short(), "call ended");
     }
 }
 
-/// Watches for rings and lets the peers ring, until the node or the call side ends.
+/// Lets the peers ring until the node shuts down or the call side is withdrawn, then ends the service.
+///
+/// Holds the service and the side weakly, so dropping every handle stops it.
 async fn run(inner: Weak<Inner>, side: WeakPublication, node: Node) {
-    let rings = watch_rings(inner, side);
-    tokio::pin!(rings);
     select! {
-        () = &mut rings => return,
-        () = admit_sides(node) => {}
+        () = admit_sides(&node, &inner) => {}
+        () = side.withdrawn() => {}
+        () = node.closed() => {}
     }
-    // The node shut down, which ends the ring watch as well.
-    rings.await;
+    if let Some(inner) = inner.upgrade() {
+        debug!(id = %node.id().fmt_short(), "calls closed");
+        // Under the lock, so no call begins or connects once this returns.
+        let _state = inner.lock();
+        inner.closed.cancel();
+    }
 }
 
-/// Lets each peer with an open session announce its side into the node, until the node shuts down.
+/// Reads the side of each peer with an open session, until the node shuts down.
 ///
 /// A peer announces into a node only what the node reads from it or its
-/// policy grants. So for each peer this keeps one read of the peer's side
-/// running on one of its sessions, which lets the peer announce exactly that
-/// path. The read ends with its session. A read that fails otherwise, such
-/// as on an expired grant, is tried again on a later change of the sessions
-/// once its session's grant changed, or once that session ends, on another
-/// session with the peer. So the
-/// reads are bounded by the sessions, and each peer holds one claimed path
-/// for them.
+/// policy grants, so this read is what lets the peer, and only it, announce
+/// its side. Each peer has one read on one of its sessions, which ends with
+/// that session. A read that fails otherwise, such as on an expired grant,
+/// starts again once its session's grant changes, or on another session.
 ///
 /// A node in the media relay role reads no side, since its route table is
 /// often a cluster's shared origin, so no peer can ring it.
-async fn admit_sides(node: Node) {
+async fn admit_sides(node: &Node, inner: &Weak<Inner>) {
     if node.is_media_relay_role() {
         debug!("in the media relay role, so no peer can ring this node");
         node.closed().await;
@@ -639,7 +686,7 @@ async fn admit_sides(node: Node) {
             if !read.task.is_finished() {
                 return true;
             }
-            // A failed read is tried again only once its session's grant
+            // A failed read starts again only once its session's grant
             // changed, not on every change of the sessions.
             read.failed
                 .get()
@@ -647,7 +694,7 @@ async fn admit_sides(node: Node) {
         });
         for session in open {
             if let btree_map::Entry::Vacant(entry) = reads.entry(session.peer()) {
-                entry.insert(SideRead::spawn(&node, session));
+                entry.insert(SideRead::spawn(node, session, inner));
             }
         }
         if sessions.updated().await.is_err() {
@@ -657,28 +704,42 @@ async fn admit_sides(node: Node) {
 }
 
 /// The read of one peer's side in [`admit_sides`].
+///
+/// Holds the peer's entry in the offers from spawn to drop, so the rings it
+/// reports end with it.
 struct SideRead {
     session: Session,
     task: AbortOnDropHandle<()>,
     /// The session's grant once the read failed for a reason other than the session ending.
     failed: Arc<OnceLock<Grant>>,
+    inner: Weak<Inner>,
 }
 
 impl SideRead {
     /// Starts reading the side of `session`'s peer over `session`.
-    fn spawn(node: &Node, session: Session) -> Self {
+    fn spawn(node: &Node, session: Session, inner: &Weak<Inner>) -> Self {
+        let (peer, id) = (session.peer(), session.connection().stable_id());
+        if let Some(inner) = inner.upgrade() {
+            inner.lock().offers.insert(peer, (id, None));
+        }
         let failed = Arc::new(OnceLock::new());
         let task = {
             let (node, session, failed) = (node.clone(), session.clone(), failed.clone());
+            let inner = inner.clone();
             async move {
+                let offer = |epoch| {
+                    if let Some(inner) = inner.upgrade() {
+                        inner.offered(peer, id, epoch);
+                    }
+                };
                 let err = select! {
                     _ = session.closed() => return,
-                    err = admit_side(&node, &session) => err,
+                    err = admit_side(&node, &session, &offer) => err,
                 };
                 if session.connection().close_reason().is_some() {
                     return;
                 }
-                debug!(peer = %session.peer().fmt_short(), error = %err, "the peer cannot ring this node");
+                debug!(peer = %peer.fmt_short(), error = %err, "the peer cannot ring this node");
                 failed.set(session.grant()).ok();
             }
         };
@@ -686,19 +747,38 @@ impl SideRead {
             session,
             task: AbortOnDropHandle::new(tokio::spawn(task)),
             failed,
+            inner: inner.clone(),
         }
     }
 }
 
-/// Reads the side of `session`'s peer over `session`, so the peer may announce it, until a read fails.
+impl Drop for SideRead {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let peer = self.session.peer();
+        let mut state = inner.lock();
+        let id = self.session.connection().stable_id();
+        if state.offers.get(&peer).is_some_and(|offer| offer.0 == id) {
+            state.offers.remove(&peer);
+            state.forget_ended(peer);
+            inner.sync(&state);
+        }
+    }
+}
+
+/// Reads the side of `session`'s peer over `session`, and reports the epoch it lists, until a read fails.
 ///
-/// The read waits until the peer announces its side, follows it until the
-/// peer withdraws it, and then waits for the next one. It goes over
-/// `session` only, so it never dials. The next read starts as soon as the
-/// route of the side ends, while the previous one still holds its claim on
-/// the path, so a peer that withdraws and announces its side again keeps
-/// the claim and does not widen and narrow its sessions each time.
-async fn admit_side(node: &Node, session: &Session) -> iroh_live_node::Error {
+/// Each read waits until the peer announces its side and follows it until
+/// the peer withdraws it. The next read starts as soon as the side's route
+/// ends, while the previous one still holds its claim on the path, so a peer
+/// that withdraws and announces its side again keeps the claim.
+async fn admit_side(
+    node: &Node,
+    session: &Session,
+    offer: &impl Fn(Option<u64>),
+) -> iroh_live_node::Error {
     let path = match node.path_for(session.peer(), CALL) {
         Ok(path) => path,
         Err(err) => return err,
@@ -716,12 +796,42 @@ async fn admit_side(node: &Node, session: &Session) -> iroh_live_node::Error {
             Err(err) => return err,
         };
         // Drops the previous read only now that the next one is set up.
-        let side = held.insert(side);
+        let side = &*held.insert(side);
         select! {
             () = side.closed() => {}
             () = route_ends(&mut routes, &path) => {}
+            () = read_rings(side, node.id(), offer) => {}
+        }
+        offer(None);
+    }
+}
+
+/// Reports the epoch that `side` lists for `me` in its [`RINGS`] track, until the track fails.
+///
+/// A peer that hides its side from this node and shows it again at once
+/// cancels the track as unauthorized, though the side may never leave this
+/// node. So a track cancelled that way opens again, and any other failure,
+/// such as a side without the track, ends the rings of this side.
+async fn read_rings(side: &Subscription, me: EndpointId, offer: &impl Fn(Option<u64>)) {
+    while let Ok(mut rings) = side.value_track::<Rings>(RINGS) {
+        let err = loop {
+            match rings.latest().await {
+                Ok(Some(rings)) => offer(rings.value.get(&me).copied()),
+                Ok(None) => break None,
+                Err(err) => break Some(err),
+            }
+        };
+        offer(None);
+        let Some(err) = err else { break };
+        debug!(path = %side.path(), error = %err, "the rings track failed");
+        if !matches!(
+            err.json(),
+            json::Error::Net(moq_net::Error::Stream(StreamError::Unauthorized))
+        ) {
+            break;
         }
     }
+    std::future::pending().await
 }
 
 /// Waits until the route serving `path` ends, or forever without `routes`.
@@ -736,74 +846,4 @@ async fn route_ends(routes: &mut Option<origin::Routes>, path: &Path) {
         }
     }
     std::future::pending().await
-}
-
-/// Watches the route table for rings, until the node or the call side ends.
-///
-/// Holds the service and the side weakly, so dropping every handle stops it.
-async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
-    let Some(strong) = inner.upgrade() else {
-        return;
-    };
-    let node = strong.node.clone();
-    drop(strong);
-    let local_id = node.id();
-    // A route that no session reaches stays in the table as unavailable, so
-    // a side counts only while a route serves it.
-    let mut routes = node.route_table().routes();
-    let node_closed = node.closed();
-    tokio::pin!(node_closed);
-    let withdrawn = side.withdrawn();
-    tokio::pin!(withdrawn);
-    loop {
-        let event = select! {
-            event = routes.next() => match event {
-                Some(event) => event,
-                None => break,
-            },
-            () = &mut node_closed => break,
-            () = &mut withdrawn => break,
-        };
-        let Some(inner) = inner.upgrade() else {
-            return;
-        };
-        let RouteEvent { kind, announce, .. } = &event;
-        let present = match kind {
-            RouteKind::Start | RouteKind::Update | RouteKind::Restart => announce.route.available(),
-            RouteKind::End | RouteKind::Offline => false,
-            _ => continue,
-        };
-        // Only the peer's own session announcing its side rings. A media relay
-        // may announce any path, so its route never rings.
-        let from = announce
-            .route
-            .peer_node()
-            .and_then(|hop| node.direct_peer(hop));
-        // A peer's side is exactly the path of `CALL` in its spot in the home area.
-        let Some(peer) = node.peer_areas().owner_of(announce.prefix.as_str()) else {
-            continue;
-        };
-        if node.path_for(peer, CALL).ok().as_ref() != Some(&announce.prefix) {
-            continue;
-        }
-        if peer == local_id {
-            continue;
-        }
-        let present = present && from == Some(peer);
-        let mut state = inner.lock();
-        let changed = match present {
-            true => state.visible.insert(peer),
-            false => state.visible.remove(&peer),
-        };
-        if changed {
-            state.ended.remove(&peer);
-        }
-        inner.update_ringing(&state);
-    }
-    if let Some(inner) = inner.upgrade() {
-        debug!(id = %local_id.fmt_short(), "calls closed");
-        // Under the lock, so no call begins or connects once this returns.
-        let _state = inner.lock();
-        inner.closed.cancel();
-    }
 }
