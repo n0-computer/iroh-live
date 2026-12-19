@@ -143,8 +143,8 @@ impl IrohSessions {
         pending: SessionSlot,
     ) -> Result<Option<Admitted>, AcceptError> {
         let peer = connection.remote_id();
-        let transport = moq_transport_iroh::Transport::new(connection.clone())
-            .map_err(AcceptError::from_err)?;
+        let transport =
+            moq_transport_iroh::Transport::new(connection).map_err(AcceptError::from_err)?;
         let handshake = tokio::time::timeout(
             moq_transport_iroh::HANDSHAKE_TIMEOUT,
             moq_net::Server::new().handshake(moq_net::clock::Instant::now(), transport),
@@ -152,6 +152,7 @@ impl IrohSessions {
         .await
         .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
         .map_err(AcceptError::from_err)?;
+        pending.mark_deciding();
         // Logged without the query: a token rides it as `?jwt=`.
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
@@ -213,9 +214,7 @@ impl IrohSessions {
                 return Err(AcceptError::from_err(rejection));
             }
         };
-        let admitted = self.slots.admit(&connection);
-        drop(pending);
-        let slot = match admitted {
+        let slot = match self.slots.admit(pending) {
             Ok(slot) => slot,
             Err(rejection) => {
                 handshake.close(rejection.code().clone().into());

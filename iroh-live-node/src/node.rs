@@ -277,11 +277,14 @@ impl NodeConfig {
     /// it. A session counts once the policy admits it, and one past the cap is
     /// refused with
     /// [`SessionError::TooManyRequests`](moq_net::SessionError::TooManyRequests).
-    /// Until then it waits in 64 places of its own, which close the oldest
-    /// waiting connection when full (see [`SessionSlots::pending`]), so peers
-    /// the policy refuses, or that stall their handshake, never keep an
-    /// admitted peer out. With a policy that admits everyone, enough idle
-    /// sessions fill the cap and keep new peers out until they leave.
+    /// Until then it waits in one of 64 places of its own, which make room by
+    /// closing the oldest connection that has not sent its SETUP, see
+    /// [`SessionSlots::pending`]: peers the policy refuses, or that stall
+    /// their handshake, never keep an admitted peer out. A policy that takes a
+    /// while to decide narrows this, since peers that keep 64 decisions
+    /// running close the oldest of them. With a policy that admits everyone,
+    /// enough idle sessions fill the cap and keep new peers out until they
+    /// leave. A cap of zero refuses every session.
     ///
     /// Sessions this node dials do not count: an application that reads from
     /// every peer a room lists dials however many peers the room's members
@@ -300,7 +303,8 @@ impl NodeConfig {
     /// peer's waiting connections too, closing its oldest. A peer holds one
     /// accepted session, and more only while an old connection lingers after
     /// the peer restarted. A session whose connection is closing no longer
-    /// counts, so a peer that reconnects at once is admitted.
+    /// counts, so a peer that reconnects at once is admitted. A cap of zero
+    /// refuses every session.
     #[must_use]
     pub fn with_max_sessions_per_peer(mut self, max: usize) -> Self {
         self.max_sessions_per_peer = max;

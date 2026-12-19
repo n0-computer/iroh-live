@@ -1282,3 +1282,54 @@ async fn stalled_handshakes_do_not_keep_an_admitted_peer_out() {
     alice.shutdown().await;
     bob.shutdown().await;
 }
+
+/// Stalled handshakes never close the place of a peer whose session the policy decides.
+///
+/// A queue holds alice's request while nine keys open eight connections each
+/// and never send SETUP, more than the 64 places for sessions that wait for
+/// admission. The stalls close each other, and the queue's answer admits
+/// alice.
+#[tokio::test]
+#[traced_test]
+async fn stalled_handshakes_do_not_close_a_peer_under_decision() {
+    let queue = policy::Queue::new(16);
+    let config = NodeConfig::default()
+        .with_policy(queue.clone())
+        .with_decide_timeout(TIMEOUT);
+    let bob = Peer::bare(config).await;
+    let alice = Peer::spawn().await;
+    let dialing = {
+        let (node, addr) = (alice.node.clone(), bob.endpoint.addr());
+        tokio::spawn(async move { node.connect(addr).await })
+    };
+    let request = step("alice's request", queue.next())
+        .await
+        .expect("an open queue");
+    let (mut keys, mut stalls) = (Vec::new(), Vec::new());
+    for _ in 0..9 {
+        let mallory = test_util::endpoint().await;
+        keys.push(mallory.clone());
+        for _ in 0..8 {
+            let stall = mallory.connect(bob.endpoint.addr(), iroh_live_node::ALPN);
+            stalls.push(step("a stalled dial", stall).await.expect("connects"));
+        }
+    }
+    eventually("bob closes the oldest stalls", || {
+        stalls
+            .iter()
+            .filter(|stall| stall.close_reason().is_some())
+            .count()
+            >= 8
+    })
+    .await;
+
+    request.admit(Grant::subscribe_only());
+    step("alice's dial", dialing)
+        .await
+        .expect("the dial task panicked")
+        .expect("alice dials bob");
+    admitted(&bob, &alice).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
