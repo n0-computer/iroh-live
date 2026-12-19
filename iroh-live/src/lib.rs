@@ -18,9 +18,6 @@
 //!
 //! A [`BroadcastTicket`] holds a publisher's endpoint id and the path of one
 //! of its broadcasts, and [`Node::subscribe_ticket`] reads that broadcast.
-//! The reader's node lets the publisher send the broadcast in only at a path
-//! the publisher may claim: its own spot in one of the reader's peer areas, or
-//! a path outside them all.
 //!
 //! The [`node`] crate docs explain the concepts behind these calls: links and
 //! the route table, the grant of each session, the peer areas that keep each
@@ -167,9 +164,9 @@ pub mod media {
     pub use moq_audio as audio;
     #[cfg(feature = "player")]
     pub use moq_ext_player::{
-        Adaptation, AudioMode, AudioPlaybackStats, Catalog, DEFAULT_LATENCY, Delay,
-        IMMEDIATE_LATENCY, MediaKind, NetworkSample, PlaybackStats, Player, PlayerConfig,
-        PlayerStatus, PlayoutTiming, RemoteBroadcast, RenditionMode, VideoBacklog,
+        Adaptation, AudioFrame, AudioFrames, AudioMode, AudioPlaybackStats, Catalog,
+        DEFAULT_LATENCY, Delay, IMMEDIATE_LATENCY, MediaKind, NetworkSample, PlaybackStats, Player,
+        PlayerConfig, PlayerStatus, PlayoutTiming, RemoteBroadcast, RenditionMode, VideoBacklog,
         VideoPlaybackStats, video_rendition,
     };
     #[cfg(feature = "publisher")]

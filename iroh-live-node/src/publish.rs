@@ -16,7 +16,7 @@ use n0_error::{AnyError, e};
 use n0_future::task::AbortOnDropHandle;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::{
     BroadcastTicket, Error, Node, PeerGroupId,
@@ -387,7 +387,17 @@ impl<B> Publication<B> {
         let Some(shared) = core.shared.upgrade() else {
             return Ok(());
         };
-        let mut state = shared.state.lock().expect("poisoned");
+        let mut state = match shared.state.lock() {
+            Ok(state) => state,
+            // A panic elsewhere poisoned the lock. Withdraw the publication,
+            // which narrows any audience, rather than keep the old one.
+            Err(poisoned) => {
+                if let Some(entry) = poisoned.into_inner().remove_publication(core.id) {
+                    warn!(path = %entry.path, "unpublished after a poisoned lock");
+                }
+                return Ok(());
+            }
+        };
         let Some(entry) = state.publications.get(&core.id) else {
             return Ok(());
         };

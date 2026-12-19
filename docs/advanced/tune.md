@@ -155,8 +155,8 @@ values from the player:
 - `Player::status()` returns a watcher of the rendition on screen, the
   decoder, and the reason the last switch failed.
 - `Player::video_timing(frame.timestamp)` returns a picture's `PlayoutTiming`:
-  when its data arrived, when it left the decoder and when it was presented.
-  `decode_time()` and `queued()` are the spans between them.
+  when its data arrived, left the decoder and was presented, with
+  `decode_time()` and `queued()` for the spans between.
 - `RemoteBroadcast::closed()` resolves when the broadcast ends.
 
 ## Where to go next

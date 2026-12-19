@@ -18,7 +18,7 @@ use moq_ext_sources::{
 };
 use moq_mux::container::Delay;
 use n0_future::task::AbortOnDropHandle;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{Instrument, debug_span, info, info_span};
 
 use crate::{
@@ -35,7 +35,10 @@ mod video_task;
 
 pub use moq_ext_adaptive::{Adaptation, RenditionMode};
 
-pub use self::backlog::VideoBacklog;
+pub use self::{
+    audio::{AudioFrame, AudioFrames},
+    backlog::VideoBacklog,
+};
 pub(crate) use self::{backlog::VideoBacklogs, clock::PlayoutClock};
 
 /// The latency of [`PlayerConfig::default`]: held for at least 100 ms, and skipped past 150 ms.
@@ -106,7 +109,7 @@ pub enum AudioMode {
     /// Leaves the audio alone, without subscribing to it.
     #[default]
     Off,
-    /// Decodes the audio without playing it, for its level in [`AudioPlaybackStats`].
+    /// Decodes the audio for [`Player::audio_frames`] without playing it.
     ///
     /// Nothing is queued ahead of a device, so the audio is not paced, and
     /// its measured jitter does not hold the video back.
@@ -114,7 +117,8 @@ pub enum AudioMode {
     /// Decodes the audio and plays it on this speaker engine.
     ///
     /// Every player writing to one engine is mixed into one device stream.
-    /// The jitter the audio decoder measures raises the playout delay of the video too.
+    /// The decoded audio also goes to [`Player::audio_frames`]. The jitter
+    /// the audio decoder measures raises the playout delay of the video too.
     #[cfg(feature = "playback")]
     Play(#[debug(skip)] moq_audio::playback::Engine),
 }
@@ -260,7 +264,7 @@ pub(crate) struct Controls {
     pub(crate) volume: watch::Sender<f32>,
 }
 
-/// One playback: video into [`VideoFrames`], audio into the speaker.
+/// One playback: video into [`VideoFrames`], audio into the speaker and [`AudioFrames`].
 ///
 /// Dropping it aborts its tasks and returns at once: decoders stop at their
 /// next await point and are not waited for, so a decoder thread may outlive
@@ -269,6 +273,7 @@ pub(crate) struct Controls {
 pub struct Player {
     broadcast: RemoteBroadcast,
     frames: VideoFrames,
+    audio_frames: broadcast::Sender<AudioFrame>,
     status: watch::Sender<PlayerStatus>,
     controls: Arc<Controls>,
     clock: PlayoutClock,
@@ -305,6 +310,7 @@ impl Player {
             decoder: watch::Sender::new(config.decoder.clone()),
             volume: watch::Sender::new(1.0),
         });
+        let (audio_frames, _) = broadcast::channel(audio::AUDIO_FRAMES_BACKLOG);
         let clock = PlayoutClock::new(config.latency.min.unwrap_or_default());
         let stats = PlaybackRecorder::default();
         let slot = FrameSlot::new();
@@ -356,6 +362,7 @@ impl Player {
                     broadcast: broadcast.clone(),
                     #[cfg(feature = "playback")]
                     speaker,
+                    frames: audio_frames.clone(),
                     controls: controls.clone(),
                     status: status.clone(),
                     clock: clock.clone(),
@@ -369,6 +376,7 @@ impl Player {
         Ok(Self {
             broadcast,
             frames,
+            audio_frames,
             status,
             controls,
             clock,
@@ -385,6 +393,34 @@ impl Player {
     #[must_use]
     pub fn video_frames(&self) -> VideoFrames {
         self.frames.clone()
+    }
+
+    /// Returns the decoded audio, as PCM with its timestamps.
+    ///
+    /// The frames flow only while [`PlayerConfig::audio`] is not
+    /// [`AudioMode::Off`], with or without a speaker. Without one, the audio is
+    /// decoded without playing it, for analysis. Each call returns a new handle
+    /// that starts at the next decoded frame and ends when the player is
+    /// dropped.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(broadcast: moq_ext_player::RemoteBroadcast) -> Result<(), moq_ext_player::Error> {
+    /// use moq_ext_player::{AudioMode, PlayerConfig};
+    ///
+    /// let player = broadcast.play(PlayerConfig::default().with_audio(AudioMode::Decode))?;
+    /// let mut audio = player.audio_frames();
+    /// while let Some(frame) = audio.next().await {
+    ///     let peak = frame.samples.iter().fold(0f32, |peak, s| peak.max(s.abs()));
+    ///     println!("{:?}: peak {peak}", frame.timestamp);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn audio_frames(&self) -> AudioFrames {
+        AudioFrames::new(&self.audio_frames)
     }
 
     /// Returns the broadcast this player plays.
@@ -500,11 +536,9 @@ impl Player {
     /// Returns the timing of the presented picture at `timestamp`, or `None` once it left the timeline.
     ///
     /// `timestamp` is the `timestamp` of a frame from
-    /// [`video_frames`](Self::video_frames). Its `arrived_at`, `decoded_at` and
-    /// `presented_at` tell the time on the network from the time in the decoder
-    /// and in the playout clock. Look a frame up soon after it is handed out.
-    /// Also `None` for a timestamp without a timescale, which no presented
-    /// picture has.
+    /// [`video_frames`](Self::video_frames). Look a frame up soon after it is
+    /// handed out. Also `None` for a timestamp without a timescale, which no
+    /// presented picture has.
     ///
     /// # Examples
     ///

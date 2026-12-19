@@ -40,12 +40,11 @@ In Rust, `MediaSpec::camera()` names the camera and the microphone, and
 `MediaSpec::test()` the test pattern and its beeps. Without an encoding,
 the video goes out in one rendition at the source's size.
 
-`irl` and the library differ in one way. Without `--audio`, `irl` adds an
-audio source: the file's own audio for a `file:` video, and the microphone
-for anything else. A `MediaSpec` changes only what it names, so a spec of
-a video alone keeps the audio the broadcast has, or none on a new one. A
-later `set_media` with another camera switches the video and keeps the
-microphone and the renditions.
+Without `--audio`, `irl` adds an audio source: the file's own audio for a
+`file:` video, and the microphone for anything else. A `MediaSpec` changes
+only what it names instead. A spec of a video alone keeps the broadcast's
+audio, or has none on a new broadcast, so a later `set_media` with another
+camera switches the video and keeps the microphone and the renditions.
 
 ## Publish the screen
 
@@ -62,9 +61,8 @@ broadcast.set_media(MediaSpec::screen()).await?;
 ```
 
 On Wayland, the desktop portal asks which screen to share, and a Rust
-program needs the `pipewire` feature for it. `irl` adds the microphone, and
-`MediaSpec::screen()` names no audio, as above. `broadcast.clear_audio()`
-shares the screen without sound.
+program needs the `pipewire` feature for it. `MediaSpec::screen()` names no
+audio, and `broadcast.clear_audio()` shares the screen without sound.
 
 ## Publish a file
 
@@ -84,11 +82,12 @@ broadcast.set_media(MediaSpec::file("talk.mp4", FileEnd::Restart)).await?;
 ```
 
 The file's H.264 and AAC go out as they are, in one rendition and at no CPU
-cost. `--reencode` decodes the file and encodes it like a camera instead. In
-Rust, any encoding in the spec does that for both tracks, such as
-`.with_video_encoding(VideoEncoding::default())`. The audio then encodes
-with the kept audio encoding, or `AudioEncoding::music()`. A track that
-cannot go out is left out, and `status()` says why. Convert other codecs first, for example with
+cost. `--reencode`, or any encoding flag, decodes the file and encodes it
+like a camera instead. In Rust, any encoding in the spec, such as
+`.with_video_encoding(VideoEncoding::default())`, does that for both tracks,
+and the other track takes the kept encoding or the default, which is
+`AudioEncoding::music()` for the audio. A track that cannot go out is left
+out, and `status()` says why. Convert other codecs first, for example with
 `ffmpeg -i in.mp4 -c:v libx264 -c:a aac out.mp4`. In Rust, files need the
 `file` feature.
 
@@ -116,11 +115,10 @@ broadcast.clear_audio();
 # }
 ```
 
-`set_audio_muted(true)` mutes the audio instead, and keeps its track and its
-device: the track declares the end of the audio and sends nothing, players
-fill the pause without subscribing again, and `set_audio_muted(false)` brings
-the sound back at once. The mute holds when
-the audio source changes, and `status()` reports it.
+`set_audio_muted(true)` mutes the audio and keeps its track and its device,
+so players keep the track and `set_audio_muted(false)` brings the sound back
+at once. The mute holds across a change of the audio source, and `status()`
+reports it.
 
 ## Choose a device
 

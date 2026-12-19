@@ -105,9 +105,12 @@ cancellation.
 
 ## Answering
 
-A node learns that a peer rings when the peer's `call` path appears in its
-route table. `CallService::next_ring()` waits for the first peer that rings, as in
-the program above, and `CallService::ringing()` watches every peer that rings now,
+A peer rings while its side holds a ring for this node in the track
+`rings/<this node's id>`, a new number for every call, so a peer that hangs up
+and calls again at once rings again. Each callee reads only its own track,
+which no listing names, so a peer can only probe for an id it already knows.
+`CallService::next_ring()` waits for the first peer that rings, as in the
+program above, and `CallService::ringing()` watches every peer that rings now,
 for a list to pick from. `CallService::answer(peer)` takes one of their calls.
 `CallService::ticket()` names this side, as text or a QR code for the caller.
 

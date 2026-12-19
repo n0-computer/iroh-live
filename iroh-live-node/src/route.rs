@@ -45,9 +45,9 @@ const REASK_PAUSE: Duration = Duration::from_millis(100);
 
 /// How long a probe waits for an answer, and the shortest time between two probes.
 ///
-/// A probe asks a peer, over its session, for the track list of the
-/// broadcast at a path. Only an answer shows that the peer itself serves the
-/// path, since any link may announce a route there.
+/// A probe asks a peer over its session for the broadcast's track list. Only
+/// an answer shows that the peer itself serves the path, since any link may
+/// announce a route there.
 const REPROBE_PAUSE: Duration = Duration::from_secs(1);
 
 /// The shortest time between two redials of one route-table read.
@@ -57,30 +57,22 @@ const REDIAL_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_REPROBE_PAUSE: Duration = Duration::from_secs(30);
 
 /// How long a read waits for a trusted media relay after the publisher could not serve it.
-///
-/// Applies to a read over sessions with a publisher, where a media relay
-/// [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the path may serve it.
 const RELAY_GRACE: Duration = Duration::from_secs(5);
 
 /// Which carriers may bring a read's broadcast: the publisher's own sessions, media relays, or both.
 ///
-/// Set with [`SubscribeBuilder::via`]. A read has a publisher: the peer
-/// whose spot in a [peer area](crate::PeerArea) holds the path, such as
-/// `<id>` in `live/<id>/camera`, or, outside every peer area, the peer
-/// [`SubscribeBuilder::from`] names. `Via` then says which carriers may
-/// bring that publisher's broadcast. A media relay serves a read that names
-/// a publisher only where the node trusts it for the path (see
-/// [`MediaRelayConfig::with_trusted_prefix`](crate::MediaRelayConfig::with_trusted_prefix)),
-/// only in a spot or where the path lies neither in nor above a peer area or
-/// reserved prefix, and where a peer group lives only for a current member's
-/// path. A read without a publisher takes any media relay outside groups'
-/// peer areas, except in an ungrouped peer area or reserved prefix the node
-/// does not trust it for, whose routes never enter the route table.
+/// Set with [`SubscribeBuilder::via`]. A read's publisher is the owner of the
+/// spot that holds the path, such as `<id>` in `live/<id>/camera`, or the
+/// peer [`SubscribeBuilder::from`] names outside every peer area. A media
+/// relay serves a read with a publisher only where the node
+/// [trusts](crate::MediaRelayConfig::with_trusted_prefix) it for the path,
+/// and in a group's peer area only for a current member's path. A read
+/// without a publisher may take any media relay, except in a peer area or
+/// reserved prefix the node does not trust it for.
 ///
-/// Every read then has one outcome:
+/// Every read has one of these outcomes:
 ///
-/// - In a spot, its own path such as `live/<id>` included, the owner is the
-///   publisher. `from(owner)` changes nothing, and `from(other)` fails with
+/// - In a spot, `from(owner)` changes nothing, and `from(other)` fails with
 ///   [`Error::PublisherMismatch`].
 /// - Inside a peer area but in no spot, such as at `live` or `live/x/cam`,
 ///   in a reserved prefix, or above a peer area, such as at `rooms` beside
@@ -88,34 +80,28 @@ const RELAY_GRACE: Duration = Duration::from_secs(5);
 ///   that names a publisher takes no media relay.
 /// - With a publisher, [`Via::Direct`] reads over its sessions only,
 ///   [`Via::Relays`] over trusted media relays only, and [`Via::Any`] over
-///   both. In an ungrouped peer area, such as `live`, [`Via::Any`] follows
-///   the route table, which holds there only the owner's, trusted media
-///   relays' and this node's announcements.
-/// - Outside every peer area, without `from`, the read has no publisher.
-///   [`Via::Any`] reads the route table and dials nobody, [`Via::Relays`]
-///   reads any media relay, and [`Via::Direct`] fails with
-///   [`Error::NoRoute`].
+///   both.
+/// - Without a publisher, [`Via::Any`] reads the route table and dials
+///   nobody, [`Via::Relays`] reads any media relay, and [`Via::Direct`] fails
+///   with [`Error::NoRoute`].
 /// - In a group's peer area, such as `rooms/abc`, a path in no spot fails
 ///   with [`Error::NoRoute`].
 /// - When this node is the publisher, [`Via::Direct`] and [`Via::Any`] read
 ///   the local publication, and [`Via::Relays`] reads a media relay's copy.
 ///
-/// Only [`Via::Direct`] proves who published the broadcast, since the read
-/// goes over the publisher's own sessions. Over a media relay you trust its
-/// operator to let only the right party publish beneath the prefixes you
-/// trust it for. iroh-live-relay cuts every grant to the publisher's spots
-/// in the peer areas it declares, and a plain moq-relay cuts nothing.
+/// Only [`Via::Direct`] proves who published the broadcast. Over a media
+/// relay you trust its operator to admit only the right publisher beneath
+/// the prefixes you trust it for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Via {
-    /// Every carrier allowed for this publisher here: its own sessions and media relays trusted for the path.
+    /// The publisher's own sessions and the media relays trusted for the path.
     ///
     /// In an ungrouped peer area, and without a publisher, the read follows
-    /// the route table: it dials the publisher, if there is one, takes the
-    /// route the table resolves, and moves to a new broadcast that replaces
-    /// it, such as after the publisher restarts. Elsewhere it reads over the
-    /// publisher's own session or a trusted media relay's, and waits a few
-    /// seconds for such a media relay if the publisher cannot serve the path.
+    /// the route table and moves to a new broadcast that replaces the old
+    /// one, such as after the publisher restarts. Elsewhere it reads over
+    /// sessions, and waits a few seconds for a trusted media relay if the
+    /// publisher cannot serve the path.
     #[default]
     Any,
     /// Only the publisher's own sessions with this node.
@@ -125,12 +111,9 @@ pub enum Via {
     Direct,
     /// Only media relays trusted for the publisher's path, never the publisher itself.
     ///
-    /// A read without a publisher takes any media relay that [`Via`] allows
-    /// for it. Without a media relay that may serve it, the read fails with
-    /// [`Error::NoRoute`].
-    ///
     /// The read never dials the publisher, so the publisher does not learn
-    /// this node's address from it.
+    /// this node's address from it. It fails with [`Error::NoRoute`] when no
+    /// media relay may serve it.
     Relays,
 }
 
@@ -189,19 +172,11 @@ impl<'a> SubscribeBuilder<'a> {
     ///
     /// In a spot the owner is the publisher, and naming another peer fails
     /// with [`Error::PublisherMismatch`]. Where the path lies neither in nor
-    /// above a peer area or reserved prefix, such as `spaces/board`, any peer
-    /// whose grant covers the path may publish there, so the read goes over
-    /// `publisher`'s sessions and the media relays trusted for the path only.
-    /// In both cases, while the read lives, `publisher` may publish the path
-    /// and the paths beneath it into this node, whatever the node's policy
-    /// grants. A publisher that forwards the broadcasts of other peers
-    /// vouches for what it serves.
-    ///
-    /// No peer publishes inside a peer area in no spot, such as at `live` or
-    /// `live/x/cam`, in a reserved prefix, or above a peer area, such as at
-    /// `rooms` beside `rooms/{group}/{peer}`. There the read lets `publisher`
-    /// publish nothing and takes no media relay, so a read of another peer
-    /// fails. [`Via`] lists every outcome.
+    /// above a peer area or reserved prefix, such as `spaces/board`, the read
+    /// goes over `publisher`'s sessions and the media relays trusted for the
+    /// path only. In both cases `publisher` may publish the path and the paths
+    /// beneath it into this node while the read lives, whatever the policy
+    /// grants. [`Via`] lists the other outcomes.
     pub fn from(mut self, publisher: EndpointId) -> Self {
         self.publisher = Some(publisher);
         self
@@ -215,13 +190,11 @@ impl<'a> SubscribeBuilder<'a> {
 
     /// Reads over `session` only, and never dials.
     ///
-    /// The session's peer is the publisher, and the read goes over its
-    /// sessions only, as with [`Via::Direct`], so this replaces
-    /// [`from`](Self::from) and [`via`](Self::via). The read waits on
-    /// `session` until the peer serves the path, and fails with
-    /// [`Error::NotAnnounced`] if `session` ends first. Once it serves, the
-    /// subscription follows the path as a [`Via::Direct`] read does. A
-    /// session of another node fails the read with [`Error::NoRoute`].
+    /// The session's peer is the publisher and the read is a [`Via::Direct`]
+    /// read, so this replaces [`from`](Self::from) and [`via`](Self::via). The
+    /// read waits until the peer serves the path, and fails with
+    /// [`Error::NotAnnounced`] if `session` ends first. A session of another
+    /// node fails the read with [`Error::NoRoute`].
     pub fn over(mut self, session: &Session) -> Self {
         self.session = Some(session.clone());
         self
@@ -309,9 +282,8 @@ impl IntoFuture for SubscribeBuilder<'_> {
                 // peer area in no spot.
                 (_, None) => return Err(e!(Error::NoRoute { path })),
             };
-            // A read without a publisher, which includes a read of this
-            // node's own path, never dials, and neither does a read over a
-            // given session.
+            // `Mode::Local` has no publisher either, so a read of this node's
+            // own path cannot redial.
             if self.redial && (mode.publisher().is_none() || self.session.is_some()) {
                 return Err(e!(Error::CannotRedial { path }));
             }
@@ -320,8 +292,7 @@ impl IntoFuture for SubscribeBuilder<'_> {
                 redial: self.redial,
                 group,
             };
-            // The publisher may announce the path while the read lives, even
-            // before it appears; `claim_path` checks where.
+            // Claimed before the path appears, so the publisher may announce it.
             let claim = match mode.publisher() {
                 Some(peer) => node.claim_path(peer, &path)?,
                 None => None,
@@ -333,25 +304,22 @@ impl IntoFuture for SubscribeBuilder<'_> {
 
 /// A subscription to a path, and the broadcast that serves it now.
 ///
-/// Created by awaiting a [`SubscribeBuilder`]. The
-/// subscription keeps [`broadcast`](Self::broadcast) on what serves the
-/// path, and ends once nothing it may read from does. How it follows the
-/// path depends on the read:
+/// Created by awaiting a [`SubscribeBuilder`]. The subscription keeps
+/// [`broadcast`](Self::broadcast) on what serves the path, and ends once
+/// nothing it may read from does:
 ///
 /// - A read that follows the route table, which is [`Via::Any`] in an
-///   ungrouped peer area or without a publisher, takes whatever route
-///   serves the path. It moves
-///   between routes of the same broadcast without a gap, and to a new
-///   broadcast that takes the path over, such as after the publisher
-///   restarts.
-/// - Every other read is a read over sessions. It reads over one session at a
-///   time, moves only to another session its [`Via`] allows, and ends
-///   once none of them serves the path.
+///   ungrouped peer area or without a publisher, moves between routes of the
+///   same broadcast without a gap, and to a new broadcast that takes the path
+///   over, such as after the publisher restarts.
+/// - Every other read goes over one session at a time, moves only to another
+///   session its [`Via`] allows, and ends once none of them serves the path.
 ///
-/// A read also ends at once when the [peer group](crate::PeerGroup) that
-/// covered its path as it started ends, when the member it reads leaves the
-/// peer group at its path, and when a media relay it reads over may no
-/// longer serve the path.
+/// A read made under a [peer group](crate::PeerGroup) ends at once when the
+/// group ends or drops the member it reads. A read made before a group
+/// covers its path ends once the group does not list its publisher, which
+/// can happen as the group forms, since it starts with no members. A read
+/// also ends at once when its media relay may no longer serve the path.
 /// Stop reading when [`closed`](Self::closed) resolves: moq cannot close a
 /// broadcast read over a session, so a broadcast taken earlier keeps
 /// delivering until it is dropped.
@@ -390,8 +358,7 @@ struct SubscriptionInner {
     shared: Weak<Shared>,
     /// The claim that lets the publisher announce the path to this node, until the read ends.
     ///
-    /// The follow task holds it weakly and releases it as it ends. Dropping
-    /// the last handle releases it at once.
+    /// The follow task holds it weakly and releases it as it ends.
     _claim: Arc<Mutex<Option<PathClaim>>>,
 }
 
@@ -452,8 +419,7 @@ pub(crate) fn spawn_table(config: origin::Config) -> (origin::Producer, AbortOnD
 
 /// Returns the routes `table` announces at `path` and beneath it.
 ///
-/// The scope is a prefix, so it also yields the routes of paths beneath
-/// `path`, which a caller after `path` alone skips.
+/// A caller after `path` alone skips the routes beneath it.
 fn routes_under(table: &origin::Consumer, path: &Path) -> Result<origin::Routes, moq_net::Error> {
     let prefix = path
         .as_str()
@@ -463,9 +429,6 @@ fn routes_under(table: &origin::Consumer, path: &Path) -> Result<origin::Routes,
 }
 
 /// Which links may serve a read, decided once when the read starts.
-///
-/// The subscription uses it for the first broadcast, for every later one,
-/// and to decide when the read ends.
 #[derive(Debug, Clone)]
 struct Read {
     mode: Mode,
@@ -495,9 +458,8 @@ enum Mode {
     /// Follows the route table, and dials the publisher if one is known.
     ///
     /// Only for a read without a publisher outside groups' peer areas, and
-    /// for a read of a spot in an ungrouped peer area, where the cut and the
-    /// link exclusions keep everything but the owner, trusted media relays
-    /// and this node's own publications out of the table.
+    /// for a spot in an ungrouped peer area, where the table holds only the
+    /// owner's, trusted media relays' and this node's routes.
     Table(Option<EndpointId>),
     /// This node's own publication.
     Local,
@@ -531,10 +493,9 @@ impl Mode {
 impl Subscription {
     /// Creates a subscription to `path` that starts at `broadcast` and holds `claim` until it ends.
     ///
-    /// `broadcast` was resolved in `origin` for `read`. With a `link`, it was
-    /// read over that link's session, and the subscription moves only to
-    /// another session `read` allows. Without one, the subscription follows
-    /// `origin`. Must run inside a Tokio runtime.
+    /// With a `link`, `broadcast` was read over that link's session, and the
+    /// subscription moves only to another session `read` allows. Without one,
+    /// the subscription follows `origin`. Must run inside a Tokio runtime.
     fn new(
         path: Path,
         origin: origin::Consumer,
@@ -577,7 +538,8 @@ impl Subscription {
                 };
                 tokio::select! {
                     () = reading => {}
-                    // `end_now` closes the broadcast before `closed` resolves.
+                    // Dropping `reading` cancels `ended` through its guard,
+                    // and `end_now` then hands out a closed broadcast.
                     () = group.cancelled() => {
                         info!(%path, "the peer group of the path ended, ending the read");
                         end_now(&current, &ended);
@@ -611,10 +573,9 @@ impl Subscription {
     ///
     /// A later call may return a newer broadcast, and returns a closed one
     /// once the subscription has ended. Drop the broadcast when the
-    /// subscription [closes](Self::closed): a broadcast read over a media
-    /// relay stays open after the media relay may no longer serve the read.
-    /// For media, `iroh_live::media::SubscriptionExt::remote_broadcast` reads
-    /// it as a `RemoteBroadcast` that adapts to the serving link.
+    /// subscription [closes](Self::closed). For media,
+    /// `iroh_live::media::SubscriptionExt::remote_broadcast` reads it as a
+    /// `RemoteBroadcast` that adapts to the serving link.
     #[must_use]
     pub fn broadcast(&self) -> broadcast::Consumer {
         self.inner.current.borrow().clone()
@@ -624,9 +585,7 @@ impl Subscription {
     ///
     /// Yields a broadcast whenever the subscription moves to another one,
     /// such as to another session or to a restarted publisher, and ends once
-    /// the subscription [closes](Self::closed). It yields only the broadcasts
-    /// the subscription itself moves to, so a read over sessions never
-    /// yields a route from another link. Holding the stream keeps the
+    /// the subscription [closes](Self::closed). Holding the stream keeps the
     /// subscription alive.
     ///
     /// # Examples
@@ -667,24 +626,21 @@ impl Subscription {
 
     /// Returns a reader of the latest-value JSON track `name` of the broadcast.
     ///
-    /// The publisher writes it with [`PublishBuilder::build_value`](crate::PublishBuilder::build_value) or a
-    /// [`ValueWriter`](crate::ValueWriter) of its own. Each value holds the
-    /// time it was published in [`Timed::at`]. The reader skips to the newest
-    /// value with [`latest`](ValueReader::latest), and a late reader gets the
-    /// current value at once. The reader follows the subscription: when the
-    /// publisher restarts, it reads the track of the new broadcast, and it
-    /// ends only once the subscription closes. For a reader of one broadcast
-    /// with other limits, pass [`broadcast`](Self::broadcast)`().track(name)`
-    /// to [`json::snapshot::Consumer::new`] with a config of its own.
+    /// The publisher writes it with
+    /// [`PublishBuilder::build_value`](crate::PublishBuilder::build_value) or
+    /// a [`ValueWriter`](crate::ValueWriter). A late reader gets the current
+    /// value at once. The reader follows the subscription to a restarted
+    /// publisher's broadcast, and ends once the subscription closes. For
+    /// other limits, pass [`broadcast`](Self::broadcast)`().track(name)` to
+    /// [`json::snapshot::Consumer::new`] with a config of its own.
     ///
-    /// [`Timed::at`]: crate::json::Timed::at
     /// [`json::snapshot::Consumer::new`]: crate::json::snapshot::Consumer::new
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Moq`] when the broadcast has ended, or when a local
-    /// broadcast has no track `name`. A remote publisher answers for its
-    /// tracks itself, so there a missing track fails the first read instead.
+    /// broadcast has no track `name`. For a remote broadcast, a missing track
+    /// fails the first read instead.
     ///
     /// # Examples
     ///
@@ -707,11 +663,8 @@ impl Subscription {
 
     /// Returns the session serving the broadcast now, if a direct session does.
     ///
-    /// The session gives the iroh connection with its paths
-    /// ([`Session::connection`]) and the latest reading of the link
-    /// ([`Session::sample`]). Asking the subscription each time, rather than
-    /// keeping a session from an earlier dial, follows the subscription when
-    /// another link takes over. `None` while a media relay serves the broadcast.
+    /// Ask again rather than keep the session, since another link may take
+    /// the subscription over. Returns `None` while a media relay serves it.
     #[must_use]
     pub fn session(&self) -> Option<Session> {
         let shared = self.inner.shared.upgrade()?;
@@ -726,11 +679,9 @@ impl Subscription {
 
     /// Returns the link serving the broadcast now, and its latest reading.
     ///
-    /// `None` before the table announces a route, for a publication of this
-    /// node, and once the serving link is gone. A route through a media relay
-    /// names the media relay, so this finds its link among several.
-    ///
-    /// For the iroh connection and its paths, use [`session`](Self::session).
+    /// Returns `None` before the table announces a route, for a publication
+    /// of this node, and once the serving link is gone. For the iroh
+    /// connection and its paths, use [`session`](Self::session).
     #[must_use]
     pub fn serving_link(&self) -> Option<ServingLink> {
         let shared = self.inner.shared.upgrade()?;
@@ -893,10 +844,9 @@ enum Wake {
 ///
 /// The read ends at once when the media relay `link` may no longer serve the
 /// path, and, where a peer group lives, when the member that `link` reads
-/// from leaves it. A search for another session there would keep the read
-/// alive if the member were listed again soon after. A direct link that may
-/// no longer serve the path, or a link that is gone, lets the read move to
-/// another session.
+/// from leaves it, since a search for another session would revive the read
+/// if the member were listed again. A direct link that may no longer serve
+/// the path, or a link that is gone, lets the read move to another session.
 fn check_link(shared: &Weak<Shared>, link: LinkId, path: &Path, read: &Read) -> Wake {
     let Some(shared) = shared.upgrade() else {
         return Wake::NextSession;
@@ -934,20 +884,14 @@ fn end_now(current: &watch::Sender<broadcast::Consumer>, ended: &CancellationTok
 /// Keeps `current` and `link` on the session that serves `path`, until none does.
 ///
 /// A broadcast read over a session stays open when the peer only stops
-/// offering the path. So a route change at the path in `origin` probes the
-/// peer, at most once per [`REPROBE_PAUSE`]. A change of the link's grant,
-/// or of the peer group the path lies under, checks the link's
-/// [`check_link`].
+/// offering the path, so a route change at the path probes the peer, at most
+/// once per [`REPROBE_PAUSE`]. A change of the links runs [`check_link`],
+/// since moq aborts a direct session's broadcasts when its grant narrows but
+/// nothing aborts a broadcast read over a media relay.
 ///
-/// When the broadcast ends, the peer stops serving it, or a direct link may
-/// no longer serve it, [`next_session`] looks for another session. The read ends
-/// if none serves the path, and ends at once when [`check_link`] says so. A
-/// media relay's link needs that check: moq aborts a direct session's
-/// broadcasts when its grant narrows, but nothing aborts a broadcast read
-/// over a media relay.
-///
-/// However the read ends, this then makes [`Subscription::broadcast`] return
-/// a closed broadcast, since the one read last may still be open.
+/// When the serving session stops serving, [`next_session`] looks for
+/// another. However the read ends, [`Subscription::broadcast`] then returns a
+/// closed broadcast, since the one read last may still be open.
 async fn read_pinned(
     path: Path,
     origin: origin::Consumer,
@@ -1115,12 +1059,10 @@ async fn next_session(
 /// Waits until a media relay that may serve `path` serves it, and returns its link and broadcast.
 ///
 /// Reads over the session of each relay link that [`State::may_serve`]
-/// allows for a read that may take `relays`, as soon as the session is up. A
-/// route that another link announced, such as a direct peer's or an
-/// untrusted media relay's, thus never answers. A media relay may fail one
-/// read while its session stays up, so a failed link is read again once the
-/// links change. While reads keep failing, it is also read again after a
-/// pause that doubles from [`REPROBE_PAUSE`] up to [`MAX_REPROBE_PAUSE`].
+/// allows, so a route that another link announced never answers. A media
+/// relay may fail one read while its session stays up, so a failed link is
+/// read again once the links change, or after a pause that doubles from
+/// [`REPROBE_PAUSE`] up to [`MAX_REPROBE_PAUSE`].
 ///
 /// Fails with [`Error::ShutDown`] once the node shuts down.
 async fn relayed(
@@ -1130,9 +1072,8 @@ async fn relayed(
     relays: Relays,
 ) -> Result<(LinkId, broadcast::Consumer), Error> {
     let mut reads = FuturesUnordered::new();
-    // `reading` holds the links with a read under way or failed. `failed`
-    // holds the failed ones, which are read again once the links change, such
-    // as when a media relay's next session comes up, or at `retry`.
+    // `reading` holds the links with a read under way or failed, `failed`
+    // only the failed ones.
     let (mut reading, mut failed) = (BTreeSet::new(), Vec::new());
     let (mut retry, mut pause): (Option<Instant>, _) = (None, REPROBE_PAUSE);
     let mut links = shared.state.lock().expect("poisoned").watch_links();
@@ -1188,13 +1129,11 @@ async fn relayed(
 
 /// Waits until `session`'s peer serves `path`, and returns the broadcast read over the session.
 ///
-/// A route at the path in `view` is only a hint, since any link granted the
-/// path can announce it. Only a track list that the peer sends over the
-/// session shows that the peer serves the path. So each route change at the
-/// path starts a probe, at most once per [`REPROBE_PAUSE`]. While a route
-/// covers the path, a probe also repeats after a pause that doubles from
-/// [`REPROBE_PAUSE`] up to [`MAX_REPROBE_PAUSE`], since a better-ranked route
-/// from another link can hide the peer's own.
+/// A route at the path is only a hint, since any link granted the path can
+/// announce it, so each route change at the path starts a probe, at most once
+/// per [`REPROBE_PAUSE`]. While a route covers the path, a probe also repeats
+/// after a pause that doubles up to [`MAX_REPROBE_PAUSE`], since a
+/// better-ranked route from another link can hide the peer's own.
 ///
 /// Fails with [`moq_net::Error::Closed`] once the route table closes.
 pub(crate) async fn served_over(
@@ -1365,7 +1304,6 @@ async fn from_table(
     publisher: Option<EndpointId>,
     relays: Relays,
 ) -> Result<broadcast::Consumer, Error> {
-    // A route the table already knows answers at once.
     if let Ok(broadcast) = table.request(&path, None).await {
         debug!(%path, "resolved through an existing route");
         return Ok(broadcast);
@@ -1426,8 +1364,7 @@ async fn from_table(
 
 /// Reads `path` over `peer`'s session or a media relay's that `relays` allows, for [`Mode::Sessions`].
 ///
-/// The broadcast never comes from a route another link announced at the
-/// path. With both a peer and media relays, this reads over whichever session
+/// With both a peer and media relays, this reads over whichever session
 /// serves first, and waits up to [`RELAY_GRACE`] for a media relay if the
 /// peer cannot serve the path. Fails with [`Error::NoRoute`] when neither
 /// may serve. With `session`, the peer's read goes over that session and

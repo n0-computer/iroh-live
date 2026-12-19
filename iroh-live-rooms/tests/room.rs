@@ -27,6 +27,12 @@ use n0_watcher::Watcher as _;
 /// The name of the data track.
 const DATA_TRACK: &str = "data";
 
+/// How long the data track keeps a superseded group, on both ends.
+///
+/// moq keeps only the newest group by default, so a reader that stalls for
+/// one 20 ms tick under load would skip a group.
+const MAX_AGE: Duration = Duration::from_secs(5);
+
 /// A read still waiting for a member's broadcast fails with `Left` once the room is left.
 #[tokio::test]
 async fn leaving_ends_a_pending_read() {
@@ -82,7 +88,9 @@ fn counting_into(broadcast: &broadcast::Producer) -> AbortOnDropHandle<()> {
     let mut track = broadcast
         .create_track(
             DATA_TRACK,
-            track::Info::default().with_timescale(moq_net::Timescale::MILLI),
+            track::Info::default()
+                .with_timescale(moq_net::Timescale::MILLI)
+                .with_max_age(MAX_AGE),
         )
         .expect("data track");
     let writer = tokio::spawn(async move {
@@ -136,11 +144,16 @@ async fn a_member_subscribes_on_demand() {
         .await
         .expect("timed out subscribing")
         .expect("subscribe");
+    let every_group =
+        track::Subscription::default().with_ranges([track::Range::from(track::Start::Live {
+            min: Some(Duration::ZERO),
+            max: Some(MAX_AGE),
+        })]);
     let mut track = subscription
         .broadcast()
         .track(DATA_TRACK)
         .expect("data track")
-        .subscribe(None)
+        .subscribe(every_group)
         .await
         .expect("subscribe to the track")
         .ordered();

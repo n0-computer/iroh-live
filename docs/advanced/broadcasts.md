@@ -7,9 +7,9 @@ implementation, [moq-dev/moq](https://github.com/moq-dev/moq).
 
 ## The model
 
-A broadcast lives at a [path](../concepts/paths.md). `irl publish` publishes at
-`live/<endpoint id>/hello`, a call at `live/<endpoint id>/call`, and a room at
-`rooms/<room id>/<endpoint id>/<name>`.
+A broadcast lives at a [path](../concepts/paths.md). `irl publish` publishes
+at `live/<endpoint id>/hello`, a call side at `live/<endpoint id>/call`, and
+a room member at `rooms/<room id>/<endpoint id>/<name>`.
 
 A track is one video rendition, the audio, or any data. A video track has the
 name of its `VideoRendition`. `irl publish` names a single rendition `video`,

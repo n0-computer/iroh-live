@@ -1,9 +1,8 @@
 # Stream audio
 
-A broadcast does not need video. Audio alone suits a voice channel, an
-intercom, a radio stream, or a microphone on a device without a camera. With
-no video to encode, it costs little bandwidth and CPU. The audio is Opus
-unless you ask for PCM.
+A broadcast does not need video. Audio alone suits a voice channel or a radio
+stream, and with no video to encode it costs little bandwidth and CPU. The
+audio is Opus unless you ask for PCM.
 
 ## In short
 
@@ -33,7 +32,7 @@ irl publish --video none
 ```
 
 The command prints a ticket. To pick another microphone, list the devices and
-pass an id. Without a microphone, publish a test tone:
+pass an id, and without a microphone publish a test tone:
 
 ```sh
 irl devices
@@ -48,8 +47,7 @@ irl watch --no-video <TICKET>
 ```
 
 `--no-video` opens no window, so this also works on a machine without a
-display, such as a Raspberry Pi with a speaker. `--audio-output <id>` picks
-another output device.
+display. `--audio-output <id>` picks another output device.
 
 An audio file can take the place of the microphone. `:loop` starts it again
 when it ends:
@@ -58,17 +56,16 @@ when it ends:
 irl publish --video none --audio file:music.mp3:loop
 ```
 
-`irl` reads WAV, MP3 and MP4 files. On macOS, `--audio system` publishes
+`irl` reads WAV, MP3 and MP4 files, and on macOS `--audio system` publishes
 everything the machine plays. The [`irl` reference](../reference/cli.md#sources)
 lists every audio source.
 
 ## Publish from Rust
 
-A broadcast that never gets a video source carries audio alone. This program
-publishes the default microphone as `voice` and prints the ticket. With a
-file path as its argument, it publishes that file instead. The programs on
-this page start from the [Rust quickstart](../getting-started/library-quickstart.md),
-but `AudioSource::file` needs the `file` feature, which `full` leaves out:
+This program publishes the default microphone as `voice`, or the file named
+by its argument, and prints the ticket. It starts from the
+[Rust quickstart](../getting-started/library-quickstart.md), but
+`AudioSource::file` needs the `file` feature, which `full` leaves out:
 `features = ["full", "file"]`.
 
 ```rust,no_run
@@ -130,7 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let node = Node::new(endpoint.clone(), NodeConfig::default());
 
     let subscription = node.subscribe_ticket(&ticket).await?;
-    // Opens the default speaker. Every player on one engine is mixed.
+    // Opens the default speaker.
     let engine = Engine::open(Default::default()).await?;
     let config = PlayerConfig::default().with_audio(AudioMode::Play(engine));
     // Plays while `_player` lives.
@@ -144,9 +141,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 One `Engine` mixes every player that uses it, so a program that listens to
-several broadcasts opens the speaker once. A program without a speaker that
-only shows the audio level uses `AudioMode::Decode` and reads the level from
-`Player::stats()`.
+several broadcasts opens the speaker once. A program that processes the audio
+itself, without a speaker, uses `AudioMode::Decode` and reads
+`Player::audio_frames()`.
 
 ## Many listeners and browsers
 

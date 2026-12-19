@@ -13,7 +13,7 @@ use moq_ext_access::PeerGroupId;
 use moq_net::{Path, Prefix};
 use n0_error::e;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     Audience, Error, Node, PublishBuilder, peer_area::spot_path, publish::check_path,
@@ -30,8 +30,7 @@ use crate::{
 /// `rooms/abc/<its id>/...`. No other peer may publish under the root,
 /// whatever the node's policy grants or a read claims.
 /// [`publish`](Self::publish) publishes a broadcast of this node to the
-/// members only, and to the media relays trusted for the root, as described
-/// below.
+/// members only.
 ///
 /// Each member's node creates its own peer group with the same root and
 /// member list. A node trusts the member list it is given, and does not
@@ -40,9 +39,8 @@ use crate::{
 /// [`Node::subscribe`] reads a member's path only over the member's own
 /// session, or over the session of a media relay
 /// [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the root. A
-/// route that another peer or another media relay announced under the root
-/// never serves the read. A trusted media relay is also offered this node's
-/// publications for the peer group, so it can fan them out to a large group.
+/// trusted media relay is also offered this node's publications for the peer
+/// group, so it can fan them out to a large group.
 ///
 /// A peer group is not a MoQ group, which is a run of frames in a track. Peer
 /// groups are experimental.
@@ -118,8 +116,15 @@ impl PeerGroup {
             .into_iter()
             .filter(|member| *member != shared.id)
             .collect();
-        let mut state = shared.state.lock().expect("poisoned");
-        state.set_peer_group_members(self.inner.id, members);
+        match shared.state.lock() {
+            Ok(mut state) => state.set_peer_group_members(self.inner.id, members),
+            // A panic elsewhere poisoned the lock. End the peer group rather
+            // than leave the old members their spots and reads.
+            Err(poisoned) => {
+                warn!(root = %self.inner.root, "peer group ended after a poisoned lock");
+                poisoned.into_inner().remove_peer_group(self.inner.id);
+            }
+        }
     }
 
     /// Returns a builder that publishes this node's broadcast `name` to the members only.

@@ -1,7 +1,7 @@
 # How it works
 
 A *node* publishes broadcasts at paths and subscribes to other nodes'
-broadcasts. Every connection a node holds, direct or through a media relay, feeds
+broadcasts. Every connection a node holds, direct or to a media relay, feeds
 one route table, and a subscription reads whichever route serves its path.
 
 ```text
@@ -30,11 +30,10 @@ one route table, and a subscription reads whichever route serves its path.
 - A **broadcast** is a set of tracks that one node publishes: video
   renditions, audio, and any data. See
   [Broadcasts, tracks and renditions](../advanced/broadcasts.md).
-- A **path** names a broadcast, such as `live/<endpoint id>/hello`, the
-  node's *spot* in its home *peer area*. `Node::publish` places a name there,
-  and the **publication**
-  that `Node::publish` returns keeps it published while it lives. See
-  [Paths and tickets](paths.md).
+- A **path** names a broadcast, such as `live/<endpoint id>/hello`.
+  `Node::publish` places a name at the node's *spot* in its home *peer
+  area*, and returns the **publication**, which keeps the broadcast
+  published while it lives. See [Paths and tickets](paths.md).
 - A **session** is a MoQ connection with one peer. A **relay link** is a
   session with a media relay that the node keeps open. Both feed the **route
   table**. See [Nodes, sessions and routes](../advanced/nodes.md#routes-and-relay-links).
@@ -62,10 +61,10 @@ the application names.
    media relay.
 3. It reads the subscription as media and starts a player.
 
-When the route changes, for example from a media relay to a direct session, the
-subscription moves with it and does not end (see
-[Nodes, sessions and routes](../advanced/nodes.md#switching-routes)). The player measures
-the link that serves it, and picks a rendition to match.
+When the route changes, for example from a media relay to a direct session,
+the subscription moves with it and does not end (see
+[Nodes, sessions and routes](../advanced/nodes.md#switching-routes)). The
+player measures the link that serves it, and picks a rendition to match.
 
 ## Why it is fast
 

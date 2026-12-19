@@ -6,8 +6,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, Grant, MediaRelayConfig, NodeConfig, PeerArea, Publication, Via,
-    calls::{Call, CallService, Error, HangUpReason},
+    Audience, Grant, MediaRelayConfig, NodeConfig, PeerArea, Publication, ValueWriter, Via,
+    calls::{CALL, Call, CallService, Error, HangUpReason, ring_track},
     policy::{Open, Policy},
 };
 use iroh_live_node::test_util::{TestNode, eventually, routed, session_with, step};
@@ -241,9 +241,13 @@ async fn answer_requires_a_ring() {
     b.shutdown().await;
 }
 
+/// A peer that was hung up on rings again as soon as it calls again.
+///
+/// It calls again right after it hangs up, so its side may never leave the
+/// callee in between.
 #[tokio::test]
 #[traced_test]
-async fn a_hung_up_peer_rings_again_only_after_withdrawing() {
+async fn a_hung_up_peer_rings_again_when_it_calls_again() {
     let (a, b) = (Peer::start().await, Peer::start().await);
     let (call_a, call_b) = connect(&a, &b).await;
 
@@ -257,11 +261,8 @@ async fn a_hung_up_peer_rings_again_only_after_withdrawing() {
         HangUpReason::Withdrawn
     );
     drop(call_a);
-    rings(&b.calls, a.id(), false).await;
+    assert!(!b.calls.ringing().get().contains(&a.id()));
 
-    // The announcement listing can miss a withdrawal that a new offer follows
-    // at once, so give the withdrawal time to arrive.
-    tokio::time::sleep(Duration::from_millis(500)).await;
     let _ringing = ring(&a.calls, b.id());
     rings(&b.calls, a.id(), true).await;
 
@@ -347,7 +348,7 @@ async fn an_unanswered_call_fails_when_the_session_ends_despite_a_media_relay() 
     a.shutdown().await;
 }
 
-/// A peer that places a call the way `irl call` does: with raw node calls.
+/// A peer that places a call with raw node calls: its side at `call`, with a ring in the callee's track.
 #[tokio::test]
 #[traced_test]
 async fn calls_interoperate_with_a_raw_path_caller() {
@@ -355,15 +356,16 @@ async fn calls_interoperate_with_a_raw_path_caller() {
     let b = Peer::start().await;
     let test = raw().await;
     let raw = &test.node;
-    // Ringing holds a session with the peer, so the raw caller dials first.
+    // Only a side read over the caller's own session rings.
     step("dial", raw.connect(b.node.endpoint().addr()))
         .await
         .expect("dial b");
-    let side: Publication = raw
-        .publish("call")
+    let side: Publication<ValueWriter<u64>> = raw
+        .publish(CALL)
         .audience(Audience::peers([b.id()]))
-        .build()
+        .build_value(&ring_track(b.id()))
         .expect("publish the raw side");
+    side.broadcast().update(&7).expect("ring b");
 
     rings(&b.calls, raw.id(), true).await;
     let call = step("answer", b.calls.answer(raw.id()))
@@ -372,7 +374,7 @@ async fn calls_interoperate_with_a_raw_path_caller() {
     assert_eq!(call.peer(), raw.id());
 
     // The raw side reads b's side once b rang it back.
-    let path = live_paths.path_for(b.id(), "call").expect("a path");
+    let path = live_paths.path_for(b.id(), CALL).expect("a path");
     step("raw subscribes", raw.subscribe(path).via(Via::Direct))
         .await
         .expect("raw subscribe");
@@ -394,12 +396,12 @@ async fn calls_interoperate_with_a_raw_path_callee() {
 
     // A node without a call service hears a ring by reading the caller's
     // side, which lets the caller announce it. The read waits for the side.
-    let a_side = live_paths.path_for(a.id(), "call").expect("a path");
+    let a_side = live_paths.path_for(a.id(), CALL).expect("a path");
     let _a_side = step("ring", raw.subscribe(a_side).via(Via::Direct))
         .await
         .expect("raw reads a's side");
     let _side: Publication = raw
-        .publish("call")
+        .publish(CALL)
         .audience(Audience::peers([a.id()]))
         .build()
         .expect("publish the raw side");
@@ -545,10 +547,7 @@ async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
     assert_eq!(ticket.publisher(), b.id());
     assert_eq!(
         ticket.path(),
-        b.node
-            .ticket_for(b.id(), iroh_live::calls::CALL)
-            .expect("a ticket")
-            .path()
+        b.node.ticket_for(b.id(), CALL).expect("a ticket").path()
     );
 
     let _ringing = ring(&a.calls, ticket.publisher());
@@ -556,9 +555,9 @@ async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
     assert_eq!(ringing, Some(a.id()));
 }
 
-/// A consuming media relay that announces a peer's call path never rings.
+/// A media relay that announces a peer's call path never rings.
 ///
-/// Only the peer's own session announcing its side rings, so a relay cannot
+/// Only a read over the peer's own session rings, so a media relay cannot
 /// fake a call from anyone.
 #[tokio::test]
 #[traced_test]
@@ -566,9 +565,7 @@ async fn a_relays_route_to_a_call_path_never_rings() {
     let a = Peer::start().await;
     let relay = raw().await;
     let mallory = iroh::SecretKey::generate().public();
-    let forged = PeerArea::default()
-        .path_for(mallory, "call")
-        .expect("a path");
+    let forged = PeerArea::default().path_for(mallory, CALL).expect("a path");
     let _forged: Publication = relay
         .node
         .publish_at(forged.as_str())

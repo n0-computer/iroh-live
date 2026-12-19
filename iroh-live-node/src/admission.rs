@@ -71,9 +71,8 @@ impl ConnectOpts {
     /// Set a transport config here to dial with another
     /// [`Congestion`](crate::Congestion) controller. The default keeps the
     /// endpoint's transport config, which runs BBR3 under
-    /// [`MoqPreset`](crate::MoqPreset). It applies to a direct dial only: a
-    /// session that already exists keeps its connection, so close it first to
-    /// dial again with other options. A relay link ignores it.
+    /// [`MoqPreset`](crate::MoqPreset). As with the token, it applies only to
+    /// a new direct session.
     #[must_use]
     pub fn with_quic(mut self, quic: iroh::endpoint::ConnectOptions) -> Self {
         self.quic = quic;

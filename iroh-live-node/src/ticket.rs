@@ -74,9 +74,6 @@ impl BroadcastTicket {
     }
 
     /// Returns the publisher's endpoint id.
-    ///
-    /// A reader's peer areas decide whether the ticket's path lies in the
-    /// publisher's spot, see [`Node::subscribe_ticket`](crate::Node::subscribe_ticket).
     #[must_use]
     pub fn publisher(&self) -> EndpointId {
         self.peer

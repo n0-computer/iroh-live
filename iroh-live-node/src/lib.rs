@@ -75,16 +75,14 @@
 //! publishes at `live/<this node's id>/camera`, and [`Node::path_for`]
 //! returns the same path for another peer. `live` is a *peer area*: a prefix
 //! whose next segment is a peer's endpoint id, declared as `live/{peer}`.
-//! `live/<id>` and every path beneath it is the *spot* of the peer `<id>`, and
-//! inside a peer area a peer publishes only at its spot, so no peer can
-//! publish a broadcast in the name of another. [`PeerAreas`] holds a node's
-//! declarations, `live/{peer}` by default, and
-//! [`NodeConfig::with_peer_areas`] sets others: more ungrouped areas such as
-//! `studio/a/{peer}`, a peer area for each group such as
-//! `rooms/{group}/{peer}`, and *reserved prefixes*, where no peer publishes.
-//! The *home area*, `live` unless [`NodeConfig::with_home_area`] sets
-//! another, is where [`Node::publish`] places names. [`Node::publish_at`]
-//! publishes at a path outside every peer area, such as `studio/main`.
+//! `live/<id>` and every path beneath it is the *spot* of the peer `<id>`.
+//! Inside a peer area a peer publishes only at its spot, so no peer can
+//! publish a broadcast in the name of another. [`NodeConfig::with_peer_areas`]
+//! declares others: ungrouped areas such as `studio/a/{peer}`, a peer area
+//! for each group such as `rooms/{group}/{peer}`, and *reserved prefixes*,
+//! where no peer publishes. [`Node::publish`] places names in the *home
+//! area*, `live` unless [`NodeConfig::with_home_area`] sets another, and
+//! [`Node::publish_at`] publishes at an exact path, such as `studio/main`.
 //!
 //! Each session has a [`Grant`]: the path prefixes the peer may read from
 //! this node, and the prefixes it may publish into this node. In MoQ a peer
@@ -115,25 +113,21 @@
 //! taken out of an audience loses the path at once, and its reads there end
 //! with [`moq_net::StreamError::Unauthorized`].
 //!
-//! A route is only as trustworthy as the link it came from. Each new
-//! broadcast gets a random *instance* id. moq treats routes with the same
-//! instance as the same broadcast, and moves a reader between them. A link
-//! that announced the path and instance of another publisher could thus take
-//! over that publisher's readers. The node prevents this as follows:
+//! A route is only as trustworthy as the link it came from. moq treats
+//! routes with the same random *instance* id as one broadcast and moves a
+//! reader between them, so a link that announced another publisher's path and
+//! instance could take over its readers. The node prevents this:
 //!
 //! - A direct peer announces only the paths that its grant lets it publish.
 //! - An instance id reaches only the links that may see the publication.
 //! - A read that names its publisher, which every read of a spot does, takes
 //!   only the publisher's own sessions and the media relays
-//!   [trusted](MediaRelayConfig::with_trusted_prefix) for its path. A media
-//!   relay is trusted for `live` by default while the node declares
-//!   `live/{peer}`, and for other prefixes only where the node says so. Trust
-//!   a media relay for a peer area only if it declares that area too, as
-//!   `iroh-live-relay` does for `live` and `rooms`.
+//!   [trusted](MediaRelayConfig::with_trusted_prefix) for its path, `live` by
+//!   default. Trust a media relay for a peer area only if it declares that
+//!   area too, as `iroh-live-relay` does for `live` and `rooms`.
 //!
-//! A reader that trusts no media relay subscribes with [`Via::Direct`],
-//! which reads only over a session with the publisher. A read without a
-//! publisher, of a path outside every peer area without
+//! A reader that trusts no media relay subscribes with [`Via::Direct`]. A
+//! read without a publisher, of a path outside every peer area without
 //! [`SubscribeBuilder::from`], takes any route and proves nothing about who
 //! published it.
 //!

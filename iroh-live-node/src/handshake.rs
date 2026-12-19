@@ -135,26 +135,24 @@ pub(crate) async fn dial_session(
 /// replaces them. moq holds a slot for every path a peer announces, inside
 /// its grant or not, and an iroh identity costs nothing, so a peer session
 /// gets far tighter bounds than moq's defaults, which suit a relay mesh. A
-/// peer publishes a handful of broadcasts, so 1,024 announcements leave two
-/// orders of magnitude of room.
-/// 256 KiB of path bytes allows 256 bytes a path at the full count, and
-/// 4,096 tracks a dozen tracks for each of a few hundred broadcasts. A peer
-/// past the announcement bounds loses the session. moq keeps the newest
-/// group of every track it reads, past any cache bound, so 64 MiB bound them
-/// together: a group of a few seconds of high-bitrate video takes a few MiB.
-/// Past the bound the session first drops the frames every reader has read,
-/// so a reader that joins mid-group starts at the next group, and only then
-/// whole groups, the lowest priority first. A node in the media relay role
-/// passes its groups on to peers that join at any time, so it keeps 256 MiB,
-/// the bound moq-relay puts on a client that publishes into it. Media relay
-/// links keep moq's defaults, since they carry many publishers.
+/// peer publishes a handful of broadcasts, so 1,024 announcements, 256 KiB of
+/// path bytes and 4,096 tracks leave ample room. A peer past the
+/// announcement bounds loses the session.
 ///
-/// The bounds hold per session, for every peer whatever its grant, so a
-/// trusted peer with a wide grant hits them too.
+/// moq keeps the newest group of every track it reads, past any cache bound,
+/// so 64 MiB bound them together: a group of a few seconds of high-bitrate
+/// video takes a few MiB. Past the bound the session first drops the frames
+/// every reader has read, so a reader that joins mid-group starts at the next
+/// group, and only then whole groups, the lowest priority first. A node in
+/// the media relay role passes its groups on to peers that join at any time,
+/// so it keeps 256 MiB, the bound moq-relay puts on a client that publishes
+/// into it. Media relay links keep moq's defaults, since they carry many
+/// publishers.
+///
+/// The bounds hold per session for every peer, whatever its grant, and
 /// [`NodeConfig::with_max_sessions`](crate::NodeConfig::with_max_sessions)
-/// caps how many sessions peers may open. moq applies the byte bound only on
-/// moq-lite-07, the one version the iroh transport speaks; a transport on
-/// another version would keep the count bound alone.
+/// caps how many sessions peers may open. moq applies the path byte bound
+/// only on moq-lite-07, the one version the iroh transport speaks.
 pub(crate) fn peer_limits(media_relay_role: bool) -> moq_net::session::Limits {
     let mut limits = moq_net::session::Limits::default();
     limits.announces = 1_024;

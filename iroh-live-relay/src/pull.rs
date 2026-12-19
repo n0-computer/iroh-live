@@ -13,9 +13,8 @@
 //!
 //! The node dials each publisher in the media relay role (see
 //! [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)), since it passes
-//! what it reads on to others.
-//! A publisher then offers it only the publications that every session with
-//! a grant may see, and never one meant for chosen peers.
+//! what it reads on to others. A publisher then offers it only the
+//! publications that every session with a grant may see.
 //!
 //! A pull retires once no local session that named the ticket has held its
 //! [`PullGuard`] for the linger window. Its path then leaves the publisher's
@@ -406,9 +405,8 @@ impl Pulls {
         cluster: Cluster,
         areas: PeerAreas,
     ) -> Result<Self, Error> {
-        // In the media relay role the pull node sees only what a publisher lets every
-        // session with a grant see, never a publication for chosen peers, even
-        // one whose set names this relay.
+        // Never offered a publication for chosen peers, even one whose set
+        // names this relay.
         let config = NodeConfig::default()
             .with_media_relay_role()
             .with_policy(policy::Open(Grant::nothing()))
@@ -607,9 +605,8 @@ impl Shared {
     ///
     /// The read claims the ticket's path for the publisher before it dials,
     /// since the node's base grant is nothing, so the session is authorized
-    /// for the path before its handshake and for as long as the subscription
-    /// lives. The path resolves through that
-    /// session, so no other peer can stand in for the publisher.
+    /// for the path from its handshake on. The path resolves through that
+    /// session only, so no other peer can stand in for the publisher.
     async fn resolve(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         // A publisher that never announces the path to us would keep the
         // subscription waiting forever.

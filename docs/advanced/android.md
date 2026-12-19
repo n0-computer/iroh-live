@@ -44,16 +44,15 @@ encoding. `startH264` sends the camera through MediaCodec to a local broadcast
 and back, which tests the codec without a peer.
 
 A call uses `iroh_live::calls` as `irl call` does, so a phone and a desktop
-can call each other. Each side creates its broadcast with `CallService::new`, which
-publishes it as `iroh_live::calls::CALL` to nobody until it rings a peer, and
-the session keeps the service, and with it the side, while the call runs. The
-JNI bridge gives the Kotlin app two call entry points:
+can call each other. Each side publishes its side with `CallService::new`,
+and the session holds the service while the call runs. The JNI bridge gives
+the Kotlin app two call entry points:
 
-- `dial` calls the ticket's peer with `CallService::call`, which rings it and
-  returns once the peer answers.
+- `dial` rings the ticket's peer with `CallService::call`, and returns once
+  the peer answers.
 - `answer` opens this side and returns at once, so the QR code can go on
-  screen. A task then waits for the first peer that rings with
-  `CallService::next_ring` and answers it with `CallService::answer`. The screen polls
+  screen. A task then answers the first peer that rings, with
+  `CallService::next_ring` and `CallService::answer`, and the screen polls
   `callConnected` to learn when a caller arrived.
 
 ## Prerequisites
@@ -78,25 +77,23 @@ cargo make install     # build everything and install the APK
 cargo make logcat      # filtered logs, in another terminal
 ```
 
-The build is for `arm64-v8a`. Set `ABI=x86_64` to build for the emulator.
-`demos/android/Makefile.toml` lists every task. `ndk-build` builds only the
+The build is for `arm64-v8a`, and `ABI=x86_64` builds for the emulator.
+`demos/android/Makefile.toml` lists every task: `ndk-build` builds only the
 Rust library, `apk` runs the whole build, `install` also installs it, and
-`run-on-device` launches it and follows the logs. The `-release` variants use
-the release Gradle build. `logcat-pid` shows every log line of the running
-process.
+`run-on-device` launches it and follows the logs, and `logcat-pid` shows
+every log line of the running process. The `-release` variants use the
+release Gradle build.
 
 ## Features and audio
 
 `demos/android/rust/Cargo.toml` enables the `aec` feature of `iroh-live`,
-which implies `capture` and `playback`. Without echo cancellation, a phone on
-speaker sends its own output back to the peer.
-
-The demo turns on `crypto-ring`, iroh's own default backend, which the NDK's
-C compiler builds. An app built from the demo can turn on `crypto-aws-lc-rs`
-or `crypto-rind` instead, see
+which implies `capture` and `playback`, since a phone on speaker would
+otherwise send its own output back to the peer. It also turns on
+`crypto-ring`, iroh's own default backend, which the NDK's C compiler builds.
+An app built from the demo can pick another backend, see
 [Crates and features](../reference/features.md#crypto-backend).
 
-Video comes from Kotlin, but the Rust side opens the microphone with
+Video comes from Kotlin, and the Rust side opens the microphone with
 `AudioSource::microphone`. It opens one `playback::Engine` for the speaker and
 passes it to every player with `AudioMode::play_or_decode`, which decodes
 without playing when no speaker opened. In a call, the microphone also gets

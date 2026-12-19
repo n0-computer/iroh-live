@@ -101,7 +101,7 @@ pub(crate) struct Authorized {
     expires: Option<kio::clock::Wall>,
     /// Whether the grant expired before a new decision replaced it.
     ///
-    /// A expired grant grants nothing, so an expired token loses its
+    /// An expired grant grants nothing, so an expired token loses its
     /// rights at expiry, not when a slow policy answers.
     is_expired: bool,
 }
@@ -170,7 +170,7 @@ impl Drop for PublicationEntry {
 #[derive(derive_more::Debug)]
 pub(crate) struct LinkEntry {
     /// The kind of link, with the state only that kind has.
-    pub(crate) role: LinkState,
+    pub(crate) state: LinkState,
     /// The moq node id that tags this link's routes in the route table.
     pub(crate) hop: NodeId,
     /// The link's sessions' grant, which moq enforces on them.
@@ -217,7 +217,7 @@ pub(crate) enum LinkState {
 impl LinkEntry {
     /// Returns the kind of link this is.
     pub(crate) fn kind(&self) -> LinkKind {
-        match self.role {
+        match self.state {
             LinkState::Direct { .. } => LinkKind::Direct,
             LinkState::Relay { .. } => LinkKind::Relay,
         }
@@ -225,7 +225,7 @@ impl LinkEntry {
 
     /// Returns the peer of a direct link, or `None` for a media relay.
     pub(crate) fn peer(&self) -> Option<&EndpointId> {
-        match &self.role {
+        match &self.state {
             LinkState::Direct { peer, .. } => Some(peer),
             LinkState::Relay { .. } => None,
         }
@@ -233,7 +233,7 @@ impl LinkEntry {
 
     /// Returns what the policy decided for a direct link's session.
     fn authorized(&self) -> Option<&Authorized> {
-        match &self.role {
+        match &self.state {
             LinkState::Direct { authorized, .. } => authorized.as_ref(),
             LinkState::Relay { .. } => None,
         }
@@ -367,7 +367,7 @@ impl State {
     /// `None` is a rejection: the session may do nothing from now on, its claims included.
     pub(crate) fn decided(&mut self, id: LinkId, grant: Option<Grant>) {
         if let Some(LinkEntry {
-            role: LinkState::Direct { authorized, .. },
+            state: LinkState::Direct { authorized, .. },
             ..
         }) = self.links.get_mut(&id)
         {
@@ -381,7 +381,7 @@ impl State {
     /// The session has no rights until a new decision applies.
     pub(crate) fn expire(&mut self, id: LinkId) {
         if let Some(LinkEntry {
-            role:
+            state:
                 LinkState::Direct {
                     authorized: Some(authorized),
                     ..
@@ -549,9 +549,8 @@ impl State {
 
     /// Re-authorizes every link for what it may see now.
     ///
-    /// Costs links times publications under the node lock, on every change of
-    /// a publication or an audience. That is fine at today's sizes, tens of
-    /// each. A node with thousands of either needs an index by path.
+    /// Costs links times publications under the node lock, which suits tens
+    /// of each. Thousands of either need an index by path.
     ///
     /// Signals [`watch_links`](Self::watch_links) once even without links,
     /// since a peer group's root that came or went changes what reads trust.
@@ -596,7 +595,7 @@ impl State {
     /// is not trusted for. One the node publishes to sees the `Granted`
     /// publications and those of the peer groups it is trusted under.
     pub(crate) fn link_grant(&self, link: &LinkEntry) -> auth::Grant {
-        match &link.role {
+        match &link.state {
             // TODO(upstream): a moq grant that carried excluded prefixes
             // could keep groups' peer areas and this node's own paths out of
             // what a relay may announce here.
@@ -797,21 +796,17 @@ impl State {
 
     /// Reports whether link `id` may serve `path` to a read that may take `relays`.
     ///
-    /// A direct session serves what its session grant lets it publish, which
-    /// the cut keeps to the owner in a spot, and to members where a peer group
-    /// lives. A media relay serves a read that names a publisher only where it
-    /// is trusted for the path, and only in a spot or where the path lies
-    /// neither in nor above a declaration: no peer publishes into this node
-    /// in a reserved prefix or above a peer area, and inside a peer area a
-    /// media relay's cut vouches for nobody outside a spot. Where a peer group
-    /// lives, it serves only a member's path. It serves a read without a
-    /// publisher outside groups' peer areas and the prefixes whose routes it
-    /// never brings into the table.
+    /// A direct session serves what its session grant lets it publish. A
+    /// media relay serves a read that names a publisher only where it is
+    /// trusted for the path, only in a spot or where the path lies neither in
+    /// nor above a declaration, and where a peer group lives only for a
+    /// member's path. It serves a read without a publisher outside groups'
+    /// peer areas and its `excluded` prefixes.
     pub(crate) fn may_serve(&self, id: LinkId, path: &Path, relays: Relays) -> bool {
         let Some(link) = self.links.get(&id) else {
             return false;
         };
-        match &link.role {
+        match &link.state {
             LinkState::Direct { .. } => self.session_grant(id).allows_publish(path.as_str()),
             LinkState::Relay {
                 mode,
@@ -841,7 +836,7 @@ impl State {
     /// Reports whether a relay link may serve `path` to a read that may take `relays`, connected or not.
     pub(crate) fn has_relays_for(&self, path: &Path, relays: Relays) -> bool {
         self.links.iter().any(|(id, link)| {
-            matches!(link.role, LinkState::Relay { .. }) && self.may_serve(*id, path, relays)
+            matches!(link.state, LinkState::Relay { .. }) && self.may_serve(*id, path, relays)
         })
     }
 
@@ -853,7 +848,7 @@ impl State {
     ) -> Vec<(LinkId, moq_net::Session)> {
         self.links
             .iter()
-            .filter_map(|(id, link)| match &link.role {
+            .filter_map(|(id, link)| match &link.state {
                 LinkState::Relay {
                     session: Some(session),
                     ..
@@ -866,7 +861,7 @@ impl State {
     /// Sets or clears the session of relay link `id`, and wakes the readers of [`watch_links`](Self::watch_links).
     pub(crate) fn set_relay_session(&mut self, id: LinkId, up: Option<moq_net::Session>) {
         if let Some(LinkEntry {
-            role: LinkState::Relay { session, .. },
+            state: LinkState::Relay { session, .. },
             ..
         }) = self.links.get_mut(&id)
         {
@@ -888,7 +883,7 @@ pub(crate) fn served(table: &origin::Producer, link: origin::Link) -> origin::Co
     table.clone().with_link(link).consume().local()
 }
 
-/// Returns the grant of an admitted session: `None` without an grant or once it expired.
+/// Returns the grant of an admitted session: `None` without a grant or once it expired.
 fn admitted(authorized: Option<&Authorized>) -> Option<Grant> {
     authorized
         .filter(|authorized| !authorized.is_expired)
@@ -979,10 +974,10 @@ mod tests {
         Grant::publish_under(own)
     }
 
-    /// Returns a link entry for `role`, with a hop of its own.
-    fn link(role: LinkState) -> LinkEntry {
+    /// Returns a link entry for `state`, with a hop of its own.
+    fn link(state: LinkState) -> LinkEntry {
         LinkEntry {
-            role,
+            state,
             hop: node_id(&SecretKey::generate().public()),
             auth: auth::Handle::new(),
             latest_sample: LatestSample::default(),
@@ -1016,7 +1011,7 @@ mod tests {
         let mut link = direct_with(peer, grant);
         if let LinkState::Direct {
             media_relay_role, ..
-        } = &mut link.role
+        } = &mut link.state
         {
             *media_relay_role = true;
         }
