@@ -143,9 +143,12 @@ impl<'a> LinkView<'a> {
 /// - False is always safe: the node reads from the owners.
 ///
 /// The node calls the rule synchronously, so it must be cheap and must not
-/// block or call back into the node. A panic in the rule ends site
-/// forwarding for the peer group and withdraws its grants. It asks again when addresses, members,
-/// hints or connection paths change, and on
+/// block or call back into the node: a rule that blocks holds a runtime
+/// worker and keeps its last grants in force. A panic in the rule ends site
+/// forwarding for the peer group and withdraws its grants, and a panic
+/// while the peer group is created reaches the caller of
+/// [`Node::peer_group_with`](crate::Node::peer_group_with). The node asks
+/// again when addresses, members, hints or connection paths change, and on
 /// [`PeerGroup::recheck_sites`](super::PeerGroup::recheck_sites).
 ///
 /// [`local_site`]: Self::local_site
@@ -204,8 +207,13 @@ pub trait SiteRule: Debug + Send + Sync + 'static {
 ///
 /// An address cannot tell a LAN from a VPN, cloud network, container bridge,
 /// shared Wi-Fi or a `/64` a provider shares between customers, so the rule
-/// admits members reached directly over any of those. An application in
-/// such a deployment passes its own [`SiteRule`].
+/// admits members reached directly over any of those. It also admits a
+/// distant member that receives at a LAN address, such as through a UDP
+/// forwarder there, and, behind a NAT or proxy that rewrites inbound source
+/// addresses into private space, every member that reaches the node
+/// directly. Port forwards with masquerading, rootless container port
+/// publishing and Kubernetes services with the `Cluster` traffic policy do
+/// that. An application in such a deployment passes its own [`SiteRule`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DirectLan;
 

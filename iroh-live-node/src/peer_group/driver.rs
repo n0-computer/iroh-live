@@ -127,6 +127,17 @@ impl Site {
     pub(crate) fn recheck(&self) {
         self.kick.notify_one();
     }
+
+    /// Withdraws this node's offer to pull for its site and clears the view, once the driver has ended.
+    fn stand_down(&self) {
+        let mut inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        if inputs.own.willing {
+            inputs.own = Hint::next(inputs.own.site, false, Some(&inputs.own));
+            self.local_hint.set(inputs.own.encode()).ok();
+        }
+        drop(inputs);
+        self.view.set(SiteView::default()).ok();
+    }
 }
 
 /// The least time between two recomputes, so flapping inputs move grants and reads at most this often.
@@ -162,6 +173,7 @@ pub(crate) async fn run(
 ) {
     let _withdraw = WithdrawGrants {
         shared: shared.clone(),
+        site: site.clone(),
         id,
     };
     let Some((mut addr, mut sessions)) = shared
@@ -221,12 +233,14 @@ pub(crate) async fn run(
     }
 }
 
-/// Withdraws the site grants of peer group `id` when its driver ends.
+/// Withdraws the site grants of peer group `id` when its driver ends while the peer group lives.
 ///
 /// Only the driver updates them, so without this a panic in the site rule
-/// would leave its last grants in force for the peer group's lifetime.
+/// would leave its last grants in force for the peer group's lifetime. It
+/// also takes back this node's offer to pull, so the site stops picking it.
 struct WithdrawGrants {
     shared: Weak<Shared>,
+    site: Arc<Site>,
     id: PeerGroupId,
 }
 
@@ -237,16 +251,23 @@ impl Drop for WithdrawGrants {
         };
         // A panic may have poisoned the lock. Withdraw the grants anyway.
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let granted = state
+        let Some(granted) = state
             .peer_groups
             .get(&self.id)
-            .is_some_and(|peer_group| peer_group.site.is_some());
-        if granted {
+            .map(|peer_group| peer_group.site.is_some())
+        else {
+            return;
+        };
+        if !state.closed {
             warn!(
                 "the site forwarding driver ended while its peer group lives, withdrawing its grants"
             );
+        }
+        if granted {
             state.set_site_grants(self.id, None);
         }
+        drop(state);
+        self.site.stand_down();
     }
 }
 
@@ -487,6 +508,11 @@ fn carried(
 /// path, and only the dialing side opens a path, so one of the two
 /// connections may never show a selected path. Hence any open session
 /// counts, the newest first.
+///
+/// iroh sends no path event when it clears a connection's selection because
+/// the peer's selected path moved to another connection, such as one outside
+/// the node's sessions, so the driver sees that move only at its next
+/// recompute.
 fn selected_path(
     sessions: &[Session],
     peer: EndpointId,

@@ -70,12 +70,13 @@ impl PeerGroupOptions {
     /// in its place, and can withhold, stall or alter them. Any member the
     /// rule admits can make itself the ingress for any remote member by
     /// choosing its endpoint id, so turn this on only where every member the
-    /// rule admits, with [`DirectLan`] anyone on the same network, is trusted
-    /// with that. A reader that a remote member drops from its own list keeps
-    /// reading it through its site's ingress while the ingress lists the
-    /// reader. A member with site forwarding off reads every member directly,
-    /// but the members at its site that have it on may read it through their
-    /// ingress.
+    /// rule admits is trusted with that. [`DirectLan`] admits every member
+    /// that can receive at an address on the node's network, and behind a NAT
+    /// that rewrites inbound source addresses, every member. A reader that a
+    /// remote member drops from its own list keeps reading it through its
+    /// site's ingress while the ingress lists the reader. A member with site
+    /// forwarding off reads every member directly, but the members at its
+    /// site that have it on may read it through their ingress.
     #[must_use]
     pub fn with_site_forwarding(mut self, site_forwarding: bool) -> Self {
         self.site_forwarding = site_forwarding;
@@ -352,6 +353,13 @@ pub(crate) fn create(
         .as_str()
         .parse()
         .expect("check_path accepts only valid prefixes");
+    // Asks the rule before taking the lock, which a panic in the rule would
+    // poison for the whole node.
+    let site = options.site_forwarding.then(|| {
+        let rule = options.site_rule.unwrap_or_else(|| Arc::new(DirectLan));
+        let addr = shared.endpoint.watch_addr().get();
+        Arc::new(driver::Site::new(rule, !options.no_ingress, &root, &addr))
+    });
     let mut state = shared.state.lock().expect("poisoned");
     if state.closed {
         return Err(e!(Error::ShutDown));
@@ -379,11 +387,6 @@ pub(crate) fn create(
             break id;
         }
     };
-    let site = options.site_forwarding.then(|| {
-        let rule = options.site_rule.unwrap_or_else(|| Arc::new(DirectLan));
-        let addr = shared.endpoint.watch_addr().get();
-        Arc::new(driver::Site::new(rule, !options.no_ingress, &root, &addr))
-    });
     let driver = site.as_ref().map(|site| {
         let run = driver::run(
             site.clone(),

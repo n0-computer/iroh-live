@@ -16,9 +16,10 @@ The code lives in `iroh-live-node/src/peer_group/`:
 
 - **The site rule** (`site.rs`). `SiteRule::local_site` names this node's
   site, and `SiteRule::shares_site` decides whether a member shares it from
-  the path the node's session with that member uses now. The built-in
-  `DirectLan` names the site after the smallest public IPv4 address iroh
-  learned from its relays, hashed with the peer group's root, and admits a
+  the path iroh selected to that member now, as any open session with it
+  shows. The built-in `DirectLan` names the site after the smallest public
+  IPv4 address iroh learned from its relays, hashed with the peer group's
+  root, and admits a
   member while the selected path is a direct path to a LAN address or to a
   global IPv6 address in one of the node's own `/64`s. A node without a
   public IPv4 address has no site and reads every member directly. The
@@ -49,9 +50,12 @@ The code lives in `iroh-live-node/src/peer_group/`:
   that claims the site but is not admitted yet only if it ranks first for
   that member among the members it admits, so such a member is dialed
   once per site rather than by every member. It hands the grants below to
-  the node state, and serves what it pulls. However the task ends, a panic
-  in the site rule included, it withdraws its grants, so its reads leave
-  their ingress and its site loses what it served.
+  the node state, and serves what it pulls. However the task ends while
+  the peer group lives, a panic in the site rule included, it withdraws its
+  grants and publishes a hint that is not willing, so its reads leave their
+  ingress and its site stops picking it. The peer group asks the rule for
+  the first hint before it takes the node state's lock, so a rule that
+  panics then fails only that call.
 
 ## Grants
 
@@ -116,7 +120,8 @@ path, probing it with the same backoff as any read of a covered path, up to
   nothing, or sends it late, stays there, so a hostile ingress can stall
   every remote member it serves. A read with `Via::Direct`, or a site rule
   that refuses the ingress followed by `PeerGroup::recheck_sites`, gets
-  away from it.
+  away from it. Rooms offer neither for chat and values, which read with
+  `Via::Any`, so there only joining again without site forwarding does.
 - While the link a path came over is down or slow, the ingress cannot ask
   about the path, so it keeps the claim, and reads of a path the member
   dropped fail until the link answers again.

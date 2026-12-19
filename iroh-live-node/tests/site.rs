@@ -6,6 +6,7 @@ mod common;
 
 use std::{
     collections::BTreeSet,
+    panic::{self, AssertUnwindSafe},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -22,7 +23,7 @@ use iroh::EndpointId;
 use iroh_live_node::{
     Audience, Grant, NodeConfig, PeerGroup, Publication, Subscription, Via,
     policy::{self, Open, PeerRequest, Rejection},
-    site::{LinkView, PeerGroupOptions, SiteContext, SiteId, SiteRule},
+    site::{LinkView, PeerGroupOptions, SiteContext, SiteId, SiteRule, SiteView},
     test_util::with_groups,
 };
 use moq_net::track;
@@ -44,7 +45,7 @@ struct Lab {
     trusted: Option<BTreeSet<EndpointId>>,
     /// Whether the node may be its site's ingress.
     ingress: bool,
-    /// Set to make the rule panic on its next check.
+    /// Set to make the rule panic on its next call.
     panics: Arc<AtomicBool>,
 }
 
@@ -62,6 +63,7 @@ impl Lab {
 
 impl SiteRule for Lab {
     fn local_site(&self, ctx: &SiteContext<'_>) -> Option<SiteId> {
+        assert!(!self.panics.load(Ordering::Relaxed), "the site rule failed");
         Some(SiteId::named(ctx.root(), self.site))
     }
 
@@ -503,7 +505,33 @@ async fn a_failed_driver_withdraws_its_grants() {
         !session.grant().allows_publish(spot.as_str())
     })
     .await;
+    eventually("the view clears with the driver", || {
+        reader.group.site().get() == SiteView::default()
+    })
+    .await;
     shutdown(members).await;
+}
+
+/// A site rule that panics while the peer group is created fails only that call.
+#[tokio::test]
+#[traced_test]
+async fn a_rule_that_panics_at_creation_leaves_the_node_working() {
+    let node = TestNode::spawn(open()).await;
+    let rule = Lab::at("lab");
+    rule.panics.store(true, Ordering::Relaxed);
+    let options = PeerGroupOptions::default()
+        .with_site_forwarding(true)
+        .with_site_rule(rule);
+    let created = panic::catch_unwind(AssertUnwindSafe(|| {
+        node.node.peer_group_with(ROOT, options)
+    }));
+    assert!(created.is_err(), "the rule's panic reaches the caller");
+    let group = node
+        .node
+        .peer_group_with(ROOT, PeerGroupOptions::default())
+        .expect("a peer group");
+    drop(group);
+    node.shutdown().await;
 }
 
 /// Each forwarded read serves its own owner's broadcast, and `Via::Direct` reads the owner only.
