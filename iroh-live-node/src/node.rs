@@ -271,11 +271,21 @@ impl NodeConfig {
     /// Returns this configuration with at most `max` sessions accepted at once, 256 by default.
     ///
     /// An iroh identity costs nothing, so one party can open sessions from
-    /// many keys, each held to the [session limits](Self::with_session_limits),
-    /// and only this cap bounds them together. A session past it is refused
-    /// before its MoQ handshake with
+    /// many keys, and only this cap bounds how many. It bounds the count, not
+    /// memory: each session may hold up to its
+    /// [session limits](Self::with_session_limits), and what QUIC buffers for
+    /// it. A session counts once the policy admits it, and one past the cap is
+    /// refused with
     /// [`SessionError::TooManyRequests`](moq_net::SessionError::TooManyRequests).
-    /// Sessions this node dials do not count.
+    /// Until then it waits in 64 places of its own, which close the oldest
+    /// waiting connection when full (see [`SessionSlots::pending`]), so peers
+    /// the policy refuses, or that stall their handshake, never keep an
+    /// admitted peer out. With a policy that admits everyone, enough idle
+    /// sessions fill the cap and keep new peers out until they leave.
+    ///
+    /// Sessions this node dials do not count: an application that reads from
+    /// every peer a room lists dials however many peers the room's members
+    /// name.
     #[must_use]
     pub fn with_max_sessions(mut self, max: usize) -> Self {
         self.max_sessions = max;
@@ -286,7 +296,8 @@ impl NodeConfig {
     ///
     /// It keeps one peer from taking every session the node accepts, and a
     /// session past it is refused as one past
-    /// [`with_max_sessions`](Self::with_max_sessions) is. A peer holds one
+    /// [`with_max_sessions`](Self::with_max_sessions) is. It bounds the
+    /// peer's waiting connections too, closing its oldest. A peer holds one
     /// accepted session, and more only while an old connection lingers after
     /// the peer restarted. A session whose connection is closing no longer
     /// counts, so a peer that reconnects at once is admitted.
@@ -300,7 +311,8 @@ impl NodeConfig {
     ///
     /// They apply to every direct session, dialed or accepted, whatever its
     /// grant. The defaults allow 1,024 announcements with 256 KiB of path
-    /// bytes, and 4,096 tracks, far below moq's, which suit a relay mesh.
+    /// bytes, 4,096 tracks, and 64 MiB in the newest groups of the tracks the
+    /// node reads, far below moq's, which suit a relay mesh.
     /// Raise them for a peer that announces many broadcasts into this node,
     /// such as an aggregator. A peer past the announcement bounds loses the
     /// session. Media relay links keep moq's defaults.

@@ -132,15 +132,19 @@ pub(crate) async fn dial_session(
 /// Returns the default bounds on what one peer session may make this node hold.
 ///
 /// [`NodeConfig::with_session_limits`](crate::NodeConfig::with_session_limits)
-/// replaces them. moq holds a slot for every path a peer announces, inside its grant or
-/// not, and an iroh identity costs nothing, so a peer session gets far
-/// tighter bounds than moq's defaults, which suit a relay mesh. A peer
-/// publishes a handful of broadcasts, so 1,024 announcements leave two
+/// replaces them. moq holds a slot for every path a peer announces, inside
+/// its grant or not, and an iroh identity costs nothing, so a peer session
+/// gets far tighter bounds than moq's defaults, which suit a relay mesh. A
+/// peer publishes a handful of broadcasts, so 1,024 announcements leave two
 /// orders of magnitude of room.
 /// 256 KiB of path bytes allows 256 bytes a path at the full count, and
 /// 4,096 tracks a dozen tracks for each of a few hundred broadcasts. A peer
-/// past the announcement bounds loses the session. Media relay links keep
-/// moq's defaults, since they carry many publishers.
+/// past the announcement bounds loses the session. moq keeps the newest
+/// group of every track it reads, past any cache bound, so 64 MiB bound them
+/// together: a group of a few seconds of high-bitrate video takes a few MiB,
+/// and past the bound the session drops its own live edges, the lowest
+/// priority first. Media relay links keep moq's defaults, since they carry
+/// many publishers.
 ///
 /// The bounds hold per session, for every peer whatever its grant, so a
 /// trusted peer with a wide grant hits them too.
@@ -153,6 +157,7 @@ pub(crate) fn peer_limits() -> moq_net::session::Limits {
     limits.announces = 1_024;
     limits.announce_bytes = 256 << 10;
     limits.tracks = 4_096;
+    limits.live_edges = Some(64 << 20);
     limits
 }
 

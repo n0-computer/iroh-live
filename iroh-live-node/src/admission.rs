@@ -1,8 +1,9 @@
 //! Admission: who gets a session, and what it may do once it has one.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::Ordering},
+    time::{Duration, Instant},
 };
 
 use iroh::{
@@ -87,11 +88,27 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         return Err(e!(Error::ShutDown));
     }
     let peer = connection.remote_id();
-    // Taken before the handshake, which a peer may stall until its timeout. A
-    // refusal is no error here, or the router would warn for each.
-    let Ok(slot) = shared.slots.take(&connection) else {
-        return Ok(());
-    };
+    let pending = shared.slots.pending(&connection);
+    // A connection that closes while it waits frees its place at once.
+    let closed = connection.weak_handle().closed();
+    tokio::select! {
+        admitted = admit(shared, connection, pending) => admitted,
+        _ = closed => {
+            debug!(peer = %peer.fmt_short(), "the connection closed during its admission");
+            Ok(())
+        }
+    }
+}
+
+/// Runs the handshake and the decision of [`accept`], and registers the admitted session.
+///
+/// Holds the `pending` place until the caps answer.
+async fn admit(
+    shared: &Arc<Shared>,
+    connection: Connection,
+    pending: SessionSlot,
+) -> Result<(), Error> {
+    let peer = connection.remote_id();
     let transport = transport::Transport::new(connection.clone())?;
     let opened = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
@@ -149,6 +166,17 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         handshake.close(SessionError::Cancel.into());
         return Err(e!(Error::ShutDown));
     }
+    let admitted = shared.slots.admit(&connection);
+    drop(pending);
+    let slot = match admitted {
+        Ok(slot) => slot,
+        Err(rejection) => {
+            // No error, unlike a policy rejection: any peer the policy admits
+            // can cause one, and the router would warn for each.
+            handshake.close(rejection.code().clone().into());
+            return Ok(());
+        }
+    };
     info!(peer = %peer.fmt_short(), grant = ?grant, "admitting session");
     let auth = handshake.auth();
     authorize_direct(shared, &auth, peer, media_relay_role, &grant);
@@ -181,12 +209,20 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     Ok(())
 }
 
+/// How many sessions of one [`SessionSlots`] may wait for admission at once.
+const PENDING: usize = 64;
+
+/// How often a refusal at the caps warns at most; the others log at debug.
+const WARN_EVERY: Duration = Duration::from_secs(60);
+
 /// Caps the sessions accepted at once, in total and per peer.
 ///
 /// A [`Node`](crate::Node) holds one for the sessions it accepts, see
 /// [`NodeConfig::with_max_sessions`](crate::NodeConfig::with_max_sessions).
-/// An accept loop of your own, such as a media relay's, takes a slot for
-/// each session it accepts. Clones share the slots.
+/// An accept loop of your own, such as a media relay's, holds a
+/// [`pending`](Self::pending) place for each connection from the start and
+/// [`admit`](Self::admit)s its session once the policy does. Clones share the
+/// slots.
 #[derive(Debug, Clone)]
 pub struct SessionSlots {
     total: usize,
@@ -194,14 +230,33 @@ pub struct SessionSlots {
     held: Arc<Mutex<HeldSlots>>,
 }
 
-/// The slots taken from one [`SessionSlots`].
+/// The slots and places taken from one [`SessionSlots`], each with its peer and connection.
 #[derive(Debug, Default)]
 struct HeldSlots {
     next: u64,
-    /// The peer and the connection of each slot, by slot id.
-    slots: HashMap<u64, (EndpointId, WeakConnectionHandle)>,
-    /// Set once a refusal has warned.
-    warned: bool,
+    admitted: BTreeMap<u64, (EndpointId, WeakConnectionHandle)>,
+    /// The places of sessions that wait for admission, oldest first.
+    pending: BTreeMap<u64, (EndpointId, WeakConnectionHandle)>,
+    /// The refusals since the last warning.
+    refused: u64,
+    warned_at: Option<Instant>,
+}
+
+impl HeldSlots {
+    fn next_id(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    /// Counts a refusal, and returns the count to warn about if a warning is due.
+    fn refused(&mut self) -> Option<u64> {
+        self.refused += 1;
+        let due = self.warned_at.is_none_or(|at| at.elapsed() >= WARN_EVERY);
+        due.then(|| {
+            self.warned_at = Some(Instant::now());
+            std::mem::take(&mut self.refused)
+        })
+    }
 }
 
 impl SessionSlots {
@@ -215,30 +270,78 @@ impl SessionSlots {
         }
     }
 
-    /// Takes a slot for the session on `connection`, or refuses it at a cap.
+    /// Holds a place for the session on `connection` while it waits for admission.
     ///
-    /// Take it before the MoQ handshake and hold it until the session ends.
-    /// A session whose connection is closing keeps its slot in the total until
-    /// the slot drops, but no longer counts for its peer, so a peer that
-    /// reconnects while its old session winds down is not refused.
+    /// Take it before the MoQ handshake, and hold it until
+    /// [`admit`](Self::admit) answers. A peer may stall its handshake until
+    /// the timeout, so 64 places are shared, a peer takes no more than its
+    /// share, and the oldest waiting connection of the pool, or of the peer at
+    /// its share, is closed with [`SessionError::TooManyRequests`] to make
+    /// room. To keep an honest peer out, an attacker must then open 64
+    /// connections within that peer's handshake.
+    pub fn pending(&self, connection: &Connection) -> SessionSlot {
+        let peer = connection.remote_id();
+        let mut held = lock(&self.held);
+        let mut theirs = held
+            .pending
+            .iter()
+            .filter(|(_, (holder, _))| *holder == peer);
+        let oldest = if theirs.clone().count() >= self.per_peer {
+            theirs.next()
+        } else if held.pending.len() >= PENDING {
+            held.pending.iter().next()
+        } else {
+            None
+        }
+        .map(|(id, _)| *id);
+        let evicted = oldest
+            .and_then(|id| held.pending.remove(&id))
+            .map(|entry| (entry, held.refused()));
+        let id = held.next_id();
+        held.pending.insert(id, (peer, connection.weak_handle()));
+        drop(held);
+        if let Some(((holder, weak), warn)) = evicted {
+            log_refusal(
+                warn,
+                holder,
+                "closing the oldest pending session to make room",
+            );
+            if let Some(connection) = weak.upgrade() {
+                let code = SessionError::TooManyRequests;
+                connection.close(code.to_code().into(), code.to_string().as_bytes());
+            }
+        }
+        SessionSlot {
+            id,
+            held: self.held.clone(),
+        }
+    }
+
+    /// Takes a slot for the admitted session on `connection`, or refuses it at a cap.
+    ///
+    /// Call it once the policy admits the session, before the session starts,
+    /// and hold the slot until the session ends. A session whose connection
+    /// is closing keeps its slot in the total until the slot drops, but no
+    /// longer counts for its peer, so a peer that reconnects while its old
+    /// session winds down is not refused.
     ///
     /// # Errors
     ///
-    /// At either cap, closes `connection` with
-    /// [`SessionError::TooManyRequests`] and returns the rejection. Any peer
-    /// can cause one, so the first refusal warns and later ones log at debug:
-    /// do not log them again at a higher level.
-    pub fn take(&self, connection: &Connection) -> Result<SessionSlot, Rejection> {
+    /// Returns a rejection with [`SessionError::TooManyRequests`] at either
+    /// cap; close the session with its code. Any peer the policy admits can
+    /// cause one, so refusals warn at most once a minute, with their count,
+    /// and log at debug otherwise: do not log them again at a higher level.
+    pub fn admit(&self, connection: &Connection) -> Result<SessionSlot, Rejection> {
         let peer = connection.remote_id();
-        let mut held = self.held.lock().expect("poisoned");
+        let mut held = lock(&self.held);
         let open = |weak: &WeakConnectionHandle| {
             weak.upgrade()
                 .is_some_and(|connection| connection.close_reason().is_none())
         };
-        let full = if held.slots.len() >= self.total {
+        let full = if held.admitted.len() >= self.total {
             Some("every session slot is taken")
         } else if held
-            .slots
+            .admitted
             .values()
             .filter(|(holder, weak)| *holder == peer && open(weak))
             .count()
@@ -249,25 +352,13 @@ impl SessionSlots {
             None
         };
         if let Some(reason) = full {
-            if std::mem::replace(&mut held.warned, true) {
-                debug!(peer = %peer.fmt_short(), reason, "refusing a session");
-            } else {
-                warn!(
-                    peer = %peer.fmt_short(),
-                    reason,
-                    total = self.total,
-                    per_peer = self.per_peer,
-                    "refusing a session at the session caps; later refusals log at debug",
-                );
-            }
+            let warn = held.refused();
             drop(held);
-            let code = SessionError::TooManyRequests;
-            connection.close(code.to_code().into(), code.to_string().as_bytes());
-            return Err(Rejection::new(reason).with_code(code));
+            log_refusal(warn, peer, reason);
+            return Err(Rejection::new(reason).with_code(SessionError::TooManyRequests));
         }
-        let id = held.next;
-        held.next += 1;
-        held.slots.insert(id, (peer, connection.weak_handle()));
+        let id = held.next_id();
+        held.admitted.insert(id, (peer, connection.weak_handle()));
         Ok(SessionSlot {
             id,
             held: self.held.clone(),
@@ -275,7 +366,25 @@ impl SessionSlots {
     }
 }
 
-/// A session's place under the caps of [`SessionSlots`], free again once it drops.
+/// Locks `held`, even if a panic elsewhere poisoned it, since a panic in an accept stops the router.
+fn lock(held: &Mutex<HeldSlots>) -> MutexGuard<'_, HeldSlots> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Logs a refusal at the caps of `peer`, at warn with the count `warn` holds if due.
+fn log_refusal(warn: Option<u64>, peer: EndpointId, reason: &str) {
+    match warn {
+        Some(refused) => warn!(
+            peer = %peer.fmt_short(),
+            reason,
+            refused,
+            "refusing sessions at the session caps, counted since the last warning",
+        ),
+        None => debug!(peer = %peer.fmt_short(), reason, "refusing a session at the session caps"),
+    }
+}
+
+/// A session's slot or place under the caps of [`SessionSlots`], free again once it drops.
 #[derive(Debug)]
 #[must_use = "dropping the slot frees it"]
 pub struct SessionSlot {
@@ -285,9 +394,9 @@ pub struct SessionSlot {
 
 impl Drop for SessionSlot {
     fn drop(&mut self) {
-        // Frees the slot even if a panic elsewhere poisoned the lock.
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        held.slots.remove(&self.id);
+        let mut held = lock(&self.held);
+        held.admitted.remove(&self.id);
+        held.pending.remove(&self.id);
     }
 }
 
@@ -354,20 +463,39 @@ mod tests {
         bob.set_alpns(vec![crate::ALPN.to_vec()]);
         let slots = SessionSlots::new(2, 1);
         let (old, _dialed) = connection(&alice, &bob).await;
-        let held = slots.take(&old).expect("a free slot");
+        let held = slots.admit(&old).expect("a free slot");
         let (second, _dialed) = connection(&alice, &bob).await;
-        slots.take(&second).expect_err("past the peer's share");
+        slots.admit(&second).expect_err("past the peer's share");
 
         old.close(0u32.into(), b"bye");
         let (reconnect, _dialed) = connection(&alice, &bob).await;
-        let _reconnected = slots.take(&reconnect).expect("the peer's share is free");
+        let _reconnected = slots.admit(&reconnect).expect("the peer's share is free");
         let (other, _dialed) = connection(&carol, &bob).await;
         slots
-            .take(&other)
+            .admit(&other)
             .expect_err("the closing session holds its slot");
         drop(held);
-        let (other, _dialed) = connection(&carol, &bob).await;
-        let _slot = slots.take(&other).expect("the dropped slot is free");
+        let _slot = slots.admit(&other).expect("the dropped slot is free");
+    }
+
+    /// A peer at its share of pending places makes room by closing its own oldest connection.
+    #[tokio::test]
+    async fn a_peer_past_its_pending_share_closes_its_oldest() {
+        let (alice, bob) = (endpoint().await, endpoint().await);
+        bob.set_alpns(vec![crate::ALPN.to_vec()]);
+        let slots = SessionSlots::new(8, 1);
+        let (first, _dialed) = connection(&alice, &bob).await;
+        let _first = slots.pending(&first);
+        let (second, _dialed) = connection(&alice, &bob).await;
+        let _second = slots.pending(&second);
+        assert!(
+            first.close_reason().is_some(),
+            "the oldest place stays open"
+        );
+        assert!(
+            second.close_reason().is_none(),
+            "the newest place was closed"
+        );
     }
 
     #[test]

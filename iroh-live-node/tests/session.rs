@@ -9,7 +9,8 @@ use common::{
     session_with, stays_pending, step, subscription,
 };
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, NodeConfig, PeerArea, PeerAreas, Session, Via, policy,
+    Audience, Direction, Error, Grant, NodeConfig, PeerArea, PeerAreas, Session, Via,
+    policy::{self, Policy as _},
     test_util,
 };
 use moq_ext_access::policy::{JwtVerifier, Verify};
@@ -674,29 +675,8 @@ async fn a_session_waits_for_its_peer_past_an_impostor_that_announced_first() {
 #[traced_test]
 async fn a_peer_past_the_announcement_limit_loses_its_session() {
     let alice = Peer::spawn().await;
-    let carol = Peer::spawn().await;
-    let published = origin(11);
-    let _routes: Vec<_> = (0..1_025)
-        .map(|n| {
-            published
-                .route(carol.path(&format!("cam{n}")), RouteOptions::default())
-                .expect("route")
-        })
-        .collect();
-    let raw = step(
-        "carol dials alice",
-        dial(
-            &carol.endpoint,
-            alice.endpoint.addr(),
-            published.consume(),
-            origin(12),
-        ),
-    )
-    .await;
-    step("alice closes carol's session", raw.session.closed()).await;
-
+    accepted_past_the_limit(&alice, 1_025).await;
     alice.shutdown().await;
-    carol.shutdown().await;
 }
 
 /// A peer that announces more paths than a peer session may hold loses a session the node dialed too.
@@ -704,6 +684,52 @@ async fn a_peer_past_the_announcement_limit_loses_its_session() {
 #[traced_test]
 async fn a_dialed_peer_past_the_announcement_limit_loses_its_session() {
     let alice = Peer::spawn().await;
+    dialed_past_the_limit(&alice, 1_025).await;
+    alice.shutdown().await;
+}
+
+/// The session limits of [`NodeConfig::with_session_limits`] bound accepted and dialed sessions alike.
+#[tokio::test]
+#[traced_test]
+async fn session_limits_bound_accepted_and_dialed_sessions() {
+    let mut limits = moq_net::session::Limits::default();
+    limits.announces = 1;
+    let config = NodeConfig::default()
+        .with_policy(common::own_paths_policy())
+        .with_session_limits(limits);
+    let alice = Peer::with_config(config).await;
+    accepted_past_the_limit(&alice, 2).await;
+    dialed_past_the_limit(&alice, 2).await;
+    alice.shutdown().await;
+}
+
+/// Waits until `node` closes the session of a peer that dials it and announces `count` paths at its spot.
+async fn accepted_past_the_limit(node: &Peer, count: usize) {
+    let carol = Peer::spawn().await;
+    let published = origin(11);
+    let _routes: Vec<_> = (0..count)
+        .map(|n| {
+            published
+                .route(carol.path(&format!("cam{n}")), RouteOptions::default())
+                .expect("route")
+        })
+        .collect();
+    let raw = step(
+        "carol dials the node",
+        dial(
+            &carol.endpoint,
+            node.endpoint.addr(),
+            published.consume(),
+            origin(12),
+        ),
+    )
+    .await;
+    step("the node closes carol's session", raw.session.closed()).await;
+    carol.shutdown().await;
+}
+
+/// Waits until `node` loses the session it dials to a peer that announces `count` paths at its spot.
+async fn dialed_past_the_limit(node: &Peer, count: usize) {
     let carol = iroh::Endpoint::builder(iroh_live_node::MinimalPreset)
         .address_lookup(test_util::lookup().clone())
         .alpns(vec![iroh_live_node::ALPN.to_vec()])
@@ -712,7 +738,7 @@ async fn a_dialed_peer_past_the_announcement_limit_loses_its_session() {
         .expect("failed to bind endpoint");
     test_util::lookup().add_endpoint_info(carol.addr());
     let published = origin(13);
-    let _routes: Vec<_> = (0..1_025)
+    let _routes: Vec<_> = (0..count)
         .map(|n| {
             published
                 .route(
@@ -726,15 +752,13 @@ async fn a_dialed_peer_past_the_announcement_limit_loses_its_session() {
         let (carol, published) = (carol.clone(), published.consume());
         tokio::spawn(async move { accept(&carol, published).await })
     };
-    let session = step("alice dials carol", alice.node.connect(carol.addr()))
+    let session = step("the node dials carol", node.node.connect(carol.addr()))
         .await
-        .expect("alice's dial failed");
+        .expect("the dial failed");
     let _raw = step("carol accepts", accepting)
         .await
         .expect("the accept task panicked");
-    step("alice closes carol's session", session.closed()).await;
-
-    alice.shutdown().await;
+    step("the node closes carol's session", session.closed()).await;
     carol.close().await;
 }
 
@@ -1139,7 +1163,7 @@ async fn the_session_cap_refuses_a_new_peer() {
     carol.shutdown().await;
 }
 
-/// A session that closed frees its slot for another peer.
+/// A session that closed frees its slot for another peer, which a refusal took nothing from.
 #[tokio::test]
 #[traced_test]
 async fn a_closed_session_frees_its_slot() {
@@ -1150,6 +1174,7 @@ async fn a_closed_session_frees_its_slot() {
         .await
         .expect("failed to dial");
     admitted(&bob, &alice).await;
+    assert!(too_many(&refused(&carol, &bob).await));
 
     session.close(SessionError::Cancel.into());
     eventually("bob drops the session", || sessions_with(&bob, &alice) == 0).await;
@@ -1186,6 +1211,73 @@ async fn a_peer_at_its_session_cap_reconnects() {
         .expect("node gone");
     assert_eq!(new.peer(), alice.id());
     assert_ne!(new, old);
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A peer the policy rejects takes no slot from a peer it admits.
+#[tokio::test]
+#[traced_test]
+async fn a_rejected_peer_holds_no_slot() {
+    let alice = Peer::spawn().await;
+    let mallory = Peer::spawn().await;
+    let allowed = alice.id();
+    let policy =
+        policy::Open(Grant::subscribe_only()).filter(move |request| *request.peer() == allowed);
+    let bob = Peer::bare(
+        NodeConfig::default()
+            .with_policy(policy)
+            .with_max_sessions(1),
+    )
+    .await;
+    let err = refused(&mallory, &bob).await;
+    assert!(
+        matches!(err, moq_net::Error::Session(SessionError::Unauthorized)),
+        "{err:?}"
+    );
+
+    let _session = step("dial", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial");
+    admitted(&bob, &alice).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    mallory.shutdown().await;
+}
+
+/// Peers that stall their handshake never keep a peer the policy admits from connecting.
+///
+/// Nine keys open eight connections each and never send SETUP: more than the
+/// 64 places for sessions that wait for admission, so the oldest are closed.
+#[tokio::test]
+#[traced_test]
+async fn stalled_handshakes_do_not_keep_an_admitted_peer_out() {
+    let bob = capped(1, 8).await;
+    let alice = Peer::spawn().await;
+    let (mut keys, mut stalls) = (Vec::new(), Vec::new());
+    for _ in 0..9 {
+        let mallory = test_util::endpoint().await;
+        keys.push(mallory.clone());
+        for _ in 0..8 {
+            let stall = mallory.connect(bob.endpoint.addr(), iroh_live_node::ALPN);
+            stalls.push(step("a stalled dial", stall).await.expect("connects"));
+        }
+    }
+    eventually("bob closes the oldest stalls", || {
+        stalls
+            .iter()
+            .filter(|stall| stall.close_reason().is_some())
+            .count()
+            >= 8
+    })
+    .await;
+
+    let _session = step("dial", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial");
+    admitted(&bob, &alice).await;
 
     alice.shutdown().await;
     bob.shutdown().await;
