@@ -319,8 +319,9 @@ impl IntoFuture for SubscribeBuilder<'_> {
 /// A read made or served under a [peer group](crate::PeerGroup) ends at once
 /// when the group ends or drops the member it reads. A read served before a
 /// group covers its path ends once the group does not list its publisher,
-/// which can happen as the group forms, since it starts with no members. A
-/// read also ends at once when its media relay may no longer serve the path.
+/// which can happen as the group forms, since it starts with no members,
+/// and goes on under the rules without a group if the group later ends. A read
+/// also ends at once when its media relay may no longer serve the path.
 /// Stop reading when [`closed`](Self::closed) resolves: moq cannot close a
 /// broadcast read over a session, so a broadcast taken earlier keeps
 /// delivering until it is dropped.
@@ -660,7 +661,9 @@ impl Subscription {
     ///
     /// Without a [`max_size`](json::snapshot::consumer::Config::max_size),
     /// a value may take a whole group, 32 MiB, to rebuild, so set one to read
-    /// a peer's track with a small value.
+    /// a peer's track with a small value. It bounds what the reader parses
+    /// and rebuilds but not what it receives, since moq takes in and caches a
+    /// frame of up to 32 MiB before the reader can refuse it.
     ///
     /// # Errors
     ///
@@ -935,7 +938,7 @@ async fn read_pinned(
             let mut probe: Option<Instant> = None;
             // A grant may have changed between the read and the watch.
             let mut wake = check_link(&shared, serving_link, &path, &read);
-            loop {
+            'wake: loop {
                 match wake {
                     Wake::NextSession => break,
                     Wake::End(reason) => {
@@ -945,19 +948,22 @@ async fn read_pinned(
                     Wake::Probe => {
                         probe = None;
                         probed = Instant::now();
-                        // A link change cuts the probe short, so a member who
-                        // leaves meanwhile stops being served at once.
-                        let served = tokio::select! {
-                            served = peer_serves(&serving) => served,
-                            changed = links.changed() => {
-                                wake = match changed {
-                                    Ok(()) => match check_link(&shared, serving_link, &path, &read) {
-                                        Wake::Nothing => Wake::Probe,
-                                        wake => wake,
-                                    },
-                                    Err(_) => Wake::NextSession,
-                                };
-                                continue;
+                        // A link change checks the link while the probe goes
+                        // on, so a member who leaves meanwhile stops being
+                        // served at once.
+                        let mut serves = std::pin::pin!(peer_serves(&serving));
+                        let served = loop {
+                            tokio::select! {
+                                served = &mut serves => break served,
+                                changed = links.changed() => {
+                                    wake = match changed {
+                                        Ok(()) => check_link(&shared, serving_link, &path, &read),
+                                        Err(_) => Wake::NextSession,
+                                    };
+                                    if !matches!(wake, Wake::Nothing) {
+                                        continue 'wake;
+                                    }
+                                }
                             }
                         };
                         match served {
