@@ -379,16 +379,38 @@ async fn measure(site_forwarding: bool) -> [Wan; 2] {
     tokio::time::sleep(WINDOW).await;
     let after = [wan_counters(&routers[0]), wan_counters(&routers[1])];
 
-    for (member, before) in members.iter().zip(received) {
-        for ((peer, bytes, _), before) in member.readers.iter().zip(before) {
-            let got = bytes.load(Ordering::Relaxed) - before;
-            assert!(
-                got > RATE * WINDOW.as_secs() / 2,
-                "{} read {got} bytes from {} in the window",
-                member.node.id().fmt_short(),
-                peer.fmt_short()
-            );
-        }
+    // Prints every read before checking them, so a failure shows whether one
+    // read is missing or the whole lab fell behind on a busy machine.
+    let reads: Vec<(EndpointId, EndpointId, u64)> = members
+        .iter()
+        .zip(received)
+        .flat_map(|(member, before)| {
+            let reader = member.node.id();
+            member
+                .readers
+                .iter()
+                .zip(before)
+                .map(move |((peer, bytes, _), before)| {
+                    (reader, *peer, bytes.load(Ordering::Relaxed) - before)
+                })
+        })
+        .collect();
+    let copy = RATE * WINDOW.as_secs();
+    for (reader, peer, got) in &reads {
+        let copies = *got as f64 / copy as f64;
+        println!(
+            "site forwarding {site_forwarding}: {} read {copies:.2} copies from {}",
+            reader.fmt_short(),
+            peer.fmt_short()
+        );
+    }
+    for (reader, peer, got) in reads {
+        assert!(
+            got > copy / 2,
+            "{} read {got} bytes from {} in the window",
+            reader.fmt_short(),
+            peer.fmt_short()
+        );
     }
     let pulled: BTreeSet<EndpointId> = members
         .iter()
