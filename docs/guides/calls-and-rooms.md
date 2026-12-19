@@ -43,11 +43,11 @@ current members, and subscribes to the members it wants to show.
 - A *room ticket* holds the room's secret and some bootstrap members. The
   gossip topic and the public room id derive from the secret. Anyone who has
   the ticket can join and read the room, so it is a secret.
-- A member that leaves, or stops renewing its announcement, drops out and
-  loses access to the others' room broadcasts at once. A member that
-  vanishes stays listed until its lease runs out, about two minutes later,
-  and turns `Disconnected` sooner when its last direct session with this
-  node closes (see [Membership](rooms.md#membership)).
+- A member that leaves, or whose lease runs out, drops out and loses access
+  to the others' room broadcasts at once. A member that vanishes stays
+  listed until its lease runs out, two to two and a half minutes after its
+  last renewal, and turns `Disconnected` sooner when its last direct session
+  with this node closes (see [Membership](rooms.md#membership)).
 - No server mixes the media. Without a media relay that the members attach
   as trusted, each member sends its media to every member that shows it, so
   such rooms suit small groups.
