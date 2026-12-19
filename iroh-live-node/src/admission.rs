@@ -231,6 +231,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 pub struct SessionSlots {
     total: usize,
     per_peer: usize,
+    /// How many sessions may wait for admission at once.
+    places: usize,
     held: Arc<Mutex<HeldSlots>>,
 }
 
@@ -296,6 +298,7 @@ impl SessionSlots {
         Self {
             total,
             per_peer,
+            places: PENDING,
             held: Default::default(),
         }
     }
@@ -318,9 +321,11 @@ impl SessionSlots {
         let peer = connection.remote_id();
         let mut held = lock(&self.held);
         let theirs = held.pending.iter().filter(|(_, place)| place.peer == peer);
-        let evict = if theirs.clone().count() >= self.per_peer {
+        // A share of at least one, so a per-peer cap of zero still leaves new
+        // peers to the pool's bound.
+        let evict = if theirs.clone().count() >= self.per_peer.max(1) {
             oldest(theirs)
-        } else if held.pending.len() >= PENDING {
+        } else if held.pending.len() >= self.places {
             oldest(held.pending.iter())
         } else {
             None
@@ -552,6 +557,33 @@ mod tests {
             .admit(first_place)
             .expect_err("the closed place gets no slot");
         let _slot = slots.admit(second_place).expect("a free slot");
+    }
+
+    /// A per-peer cap of zero leaves the pool of pending places bounded.
+    #[tokio::test]
+    async fn a_per_peer_cap_of_zero_keeps_the_pending_pool_bounded() {
+        let bob = endpoint().await;
+        bob.set_alpns(vec![crate::ALPN.to_vec()]);
+        let slots = SessionSlots {
+            places: 2,
+            ..SessionSlots::new(8, 0)
+        };
+        let mut places = Vec::new();
+        for _ in 0..3 {
+            let peer = endpoint().await;
+            let (accepted, dialed) = connection(&peer, &bob).await;
+            places.push((slots.pending(&accepted), accepted, dialed, peer));
+        }
+        assert_eq!(lock(&slots.held).pending.len(), 2);
+        let (oldest, accepted, ..) = places.remove(0);
+        assert!(accepted.close_reason().is_some(), "closes the oldest place");
+        slots
+            .admit(oldest)
+            .expect_err("the closed place gets no slot");
+        let (newest, ..) = places.pop().expect("a place");
+        slots
+            .admit(newest)
+            .expect_err("a per-peer cap of zero refuses every session");
     }
 
     /// Making room closes a place still waiting for SETUP before one under decision.
