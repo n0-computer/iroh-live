@@ -10,7 +10,7 @@ use std::{fmt, str::FromStr, sync::Arc};
 use iroh::address_lookup::DnsAddressLookup;
 use iroh::{
     address_lookup::{PkarrPublisher, PkarrResolver},
-    endpoint::{Builder, QuicTransportConfig, default_relay_mode, presets},
+    endpoint::{Builder, QuicTransportConfig, VarInt, default_relay_mode, presets},
 };
 use n0_error::stack_error;
 use noq_proto::congestion::{Bbr3Config, ControllerFactory, CubicConfig, NewRenoConfig};
@@ -18,6 +18,17 @@ use noq_proto::congestion::{Bbr3Config, ControllerFactory, CubicConfig, NewRenoC
 /// The prefix of the qlog file names [`Congestion::transport_config`] writes.
 #[cfg(feature = "qlog")]
 const QLOG_PREFIX: &str = "iroh-live";
+
+/// The QUIC receive window of a connection under [`Congestion::transport_config`], in bytes.
+///
+/// It bounds what a peer can make the endpoint buffer across all its streams
+/// before the application reads them, as while a session waits for
+/// admission. noq leaves it unbounded, so its 100 bidirectional and 100
+/// unidirectional streams at 1.25 MB each allowed 250 MB. 16 MiB carries
+/// 1.3 Gbit/s at a 100 ms RTT and 540 Mbit/s at 250 ms, room for ten 4K
+/// streams, and moq-net reads an admitted session's streams as their data
+/// arrives.
+const RECEIVE_WINDOW: u32 = 16 << 20;
 
 /// iroh's N0 preset with BBR3 congestion control.
 ///
@@ -40,7 +51,9 @@ const QLOG_PREFIX: &str = "iroh-live";
 /// `cwnd / rtt`. A live publisher sends less than the link could take, and
 /// under CUBIC, iroh's default, its window grows until something is lost, so
 /// the estimate shows room to spare on a full link. BBR3 sizes the window from
-/// the delivery rate it measures, so the estimate tracks the link.
+/// the delivery rate it measures, so the estimate tracks the link. The
+/// transport config also bounds a connection's receive window at 16 MiB, see
+/// [`Congestion::transport_config`].
 ///
 /// With the `qlog` feature, the endpoint writes a qlog trace of each
 /// connection into `QLOGDIR`, see [`Congestion::transport_config`].
@@ -106,10 +119,12 @@ impl Congestion {
         }
     }
 
-    /// Returns a QUIC transport config with this controller and iroh's other defaults.
+    /// Returns a QUIC transport config with this controller, a 16 MiB receive window, and iroh's other defaults.
     ///
     /// Pass it to an endpoint builder's `transport_config`, or to one dial in
-    /// `iroh::endpoint::ConnectOptions`.
+    /// `iroh::endpoint::ConnectOptions`. The receive window bounds what a peer
+    /// makes the endpoint buffer on one connection before the application
+    /// reads it, which iroh's defaults leave at 250 MB.
     ///
     /// With the `qlog` feature, the config writes a qlog trace of every
     /// connection into the directory the `QLOGDIR` environment variable names.
@@ -127,7 +142,9 @@ impl Congestion {
     /// quiche, ngtcp2 and curl read too, so set it only while you diagnose.
     #[must_use]
     pub fn transport_config(self) -> QuicTransportConfig {
-        let builder = QuicTransportConfig::builder().congestion_controller_factory(self.factory());
+        let builder = QuicTransportConfig::builder()
+            .congestion_controller_factory(self.factory())
+            .receive_window(VarInt::from_u32(RECEIVE_WINDOW));
         #[cfg(feature = "qlog")]
         let builder = builder.qlog_from_env(QLOG_PREFIX);
         builder.build()

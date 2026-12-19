@@ -4,7 +4,10 @@ mod common;
 
 use std::{
     future::IntoFuture,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -17,11 +20,13 @@ use iroh_live_node::{
     Audience, Congestion, ConnectOpts, Direction, Error, Grant, LinkKind, NodeConfig, Publication,
     Session, Via,
     policy::{self, Event, PeerRequest, Queue, Rejection},
+    test_util,
 };
 use moq_net::{Prefix, Prefixes, SessionError, broadcast};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
+use tokio::task::JoinSet;
 
 /// The documented examples work with default configs: a node reads a peer's `path_for`, and its own.
 ///
@@ -174,6 +179,55 @@ async fn a_dial_can_choose_its_congestion_controller() {
     alice.shutdown().await;
     bob.shutdown().await;
     carol.shutdown().await;
+}
+
+/// A peer makes an endpoint on the preset's transport config buffer no more than its connection receive window.
+///
+/// The peer fills the stream window of 20 streams the endpoint never reads,
+/// 25 MB in all, and stalls at the 16 MiB connection window.
+#[tokio::test]
+#[traced_test]
+async fn the_receive_window_bounds_what_a_peer_buffers() {
+    const WINDOW: u64 = 16 << 20;
+    // noq's default stream receive window.
+    const STREAM_WINDOW: usize = 1_250_000;
+    let reader = iroh::Endpoint::builder(iroh_live_node::MinimalPreset)
+        .transport_config(Congestion::default().transport_config())
+        .address_lookup(test_util::lookup().clone())
+        .alpns(vec![iroh_live_node::ALPN.to_vec()])
+        .bind()
+        .await
+        .expect("failed to bind endpoint");
+    test_util::lookup().add_endpoint_info(reader.addr());
+    let peer = test_util::endpoint().await;
+    let (dialed, accepted) =
+        tokio::join!(peer.connect(reader.addr(), iroh_live_node::ALPN), async {
+            reader.accept().await.expect("an open endpoint").await
+        });
+    let (dialed, _accepted) = (dialed.expect("dialed"), accepted.expect("accepted"));
+    let written = Arc::new(AtomicU64::new(0));
+    let mut writers = JoinSet::new();
+    for _ in 0..20 {
+        let (dialed, written) = (dialed.clone(), written.clone());
+        writers.spawn(async move {
+            let mut stream = dialed.open_uni().await.expect("a stream");
+            let chunk = vec![0; 50_000];
+            for _ in 0..STREAM_WINDOW / chunk.len() {
+                stream.write_all(&chunk).await.expect("written");
+                written.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+        });
+    }
+    eventually("the peer fills half the window", || {
+        written.load(Ordering::Relaxed) >= WINDOW / 2
+    })
+    .await;
+    let finished = tokio::time::timeout(Duration::from_secs(1), writers.join_all()).await;
+    assert!(finished.is_err(), "the peer wrote past the window");
+    assert!(written.load(Ordering::Relaxed) <= WINDOW);
+
+    peer.close().await;
+    reader.close().await;
 }
 
 /// The node's own public publication resolves locally, without a link.
