@@ -10,7 +10,7 @@ use iroh_live::{
     calls::{Call, CallService, Error, HangUpReason},
     policy::{Open, Policy},
 };
-use iroh_live_node::test_util::{TestNode, eventually, routed, step};
+use iroh_live_node::test_util::{TestNode, eventually, routed, session_with, step};
 use moq_net::{SessionError, broadcast};
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher as _};
@@ -37,11 +37,7 @@ async fn closing_the_service_ends_a_pending_call() {
     tokio::pin!(call);
     tokio::select! {
         result = &mut call => panic!("early result {result:?}"),
-        () = step("rung", async {
-            while b.calls.ringing().get().is_empty() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }) => {}
+        () = rings(&b.calls, a.id(), true) => {}
     }
     a.calls.side().close();
     let result = tokio::time::timeout(Duration::from_secs(3), &mut call).await;
@@ -88,7 +84,7 @@ async fn raw() -> TestNode {
 async fn connect(a: &Peer, b: &Peer) -> (Call, Call) {
     let (ringing, placed) = tokio::join!(
         async {
-            eventually("b rings", || b.calls.ringing().get().contains(&a.id())).await;
+            rings(&b.calls, a.id(), true).await;
             step("answer", b.calls.answer(a.id()))
                 .await
                 .expect("answer")
@@ -103,12 +99,8 @@ async fn connect(a: &Peer, b: &Peer) -> (Call, Call) {
 async fn a_call_rings_answers_and_hangs_up() {
     let (a, b) = (Peer::start().await, Peer::start().await);
 
-    let call_a = {
-        let calls = a.calls.clone();
-        let peer = b.id();
-        tokio::spawn(async move { calls.call(peer).await })
-    };
-    eventually("b rings", || b.calls.ringing().get().contains(&a.id())).await;
+    let call_a = ring(&a.calls, b.id());
+    rings(&b.calls, a.id(), true).await;
     assert_eq!(b.calls.ringing().get(), BTreeSet::from([a.id()]));
 
     let call_b = step("answer", b.calls.answer(a.id()))
@@ -171,11 +163,7 @@ async fn a_default_config_node_calls_out_and_hears_a_ring() {
     assert_eq!(call_b.peer(), a.id());
 
     let c = Peer::start().await;
-    let ringing = {
-        let calls = c.calls.clone();
-        let peer = a.id();
-        tokio::spawn(async move { calls.call(peer).await })
-    };
+    let ringing = ring(&c.calls, a.id());
     rings(&a.calls, c.id(), true).await;
     ringing.abort();
 
@@ -269,19 +257,13 @@ async fn a_hung_up_peer_rings_again_only_after_withdrawing() {
         HangUpReason::Withdrawn
     );
     drop(call_a);
-    eventually("the offer was withdrawn", || {
-        !b.calls.ringing().get().contains(&a.id())
-    })
-    .await;
+    rings(&b.calls, a.id(), false).await;
 
     // The announcement listing can miss a withdrawal that a new offer follows
     // at once, so give the withdrawal time to arrive.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let _ringing = ring(&a.calls, b.id());
-    eventually("a rings again", || {
-        b.calls.ringing().get().contains(&a.id())
-    })
-    .await;
+    rings(&b.calls, a.id(), true).await;
 
     a.shutdown().await;
     b.shutdown().await;
@@ -327,10 +309,7 @@ async fn a_cancelled_call_withdraws_the_ring() {
 
     let waited = tokio::time::timeout(Duration::from_millis(500), a.calls.call(b.id())).await;
     assert!(waited.is_err(), "b never answers");
-    eventually("the ring was withdrawn", || {
-        !b.calls.ringing().get().contains(&a.id())
-    })
-    .await;
+    rings(&b.calls, a.id(), false).await;
 
     a.shutdown().await;
     b.shutdown().await;
@@ -352,10 +331,8 @@ async fn an_unanswered_call_fails_when_the_session_ends_despite_a_media_relay() 
         .attach_relay(MediaRelayConfig::new(url))
         .expect("attach");
 
-    let calls = a.calls.clone();
-    let peer = b.id();
-    let placed = tokio::spawn(async move { calls.call(peer).await });
-    eventually("b rings", || b.calls.ringing().get().contains(&a.id())).await;
+    let placed = ring(&a.calls, b.id());
+    rings(&b.calls, a.id(), true).await;
     b.shutdown().await;
 
     let err = step("not answered", placed)
@@ -388,7 +365,7 @@ async fn calls_interoperate_with_a_raw_path_caller() {
         .build()
         .expect("publish the raw side");
 
-    eventually("b rings", || b.calls.ringing().get().contains(&raw.id())).await;
+    rings(&b.calls, raw.id(), true).await;
     let call = step("answer", b.calls.answer(raw.id()))
         .await
         .expect("answer");
@@ -413,9 +390,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
     let test = raw().await;
     let raw = &test.node;
 
-    let calls = a.calls.clone();
-    let peer = raw.id();
-    let placed = tokio::spawn(async move { calls.call(peer).await });
+    let placed = ring(&a.calls, raw.id());
 
     // A node without a call service hears a ring by reading the caller's
     // side, which lets the caller announce it. The read waits for the side.
@@ -484,11 +459,7 @@ async fn a_contacts_only_callee_refuses_strangers_and_drops_removed_contacts() {
 #[traced_test]
 async fn a_call_waiting_for_an_answer_blocks_a_second_call() {
     let (a, b) = (Peer::start().await, Peer::start().await);
-    let placed = {
-        let calls = a.calls.clone();
-        let peer = b.id();
-        tokio::spawn(async move { calls.call(peer).await })
-    };
+    let placed = ring(&a.calls, b.id());
     rings(&b.calls, a.id(), true).await;
 
     let err = a.calls.call(b.id()).await.expect_err("a call is under way");
@@ -629,21 +600,7 @@ async fn only_a_running_call_service_takes_rings() {
     let b = raw().await;
     let a_side = a.calls.ticket().path().clone();
     let _ringing = ring(&a.calls, b.id());
-    let session = step("a dials b", async {
-        loop {
-            if let Some(session) = b
-                .node
-                .sessions()
-                .get()
-                .into_iter()
-                .find(|session| session.peer() == a.id())
-            {
-                return session;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
+    let session = step("a dials b", session_with(&b.node, a.id())).await;
     assert!(!session.grant().allows_publish(a_side.as_str()));
     let routed_without =
         tokio::time::timeout(Duration::from_millis(500), routed(&b.node, a_side.as_str())).await;

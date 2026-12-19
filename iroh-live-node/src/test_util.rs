@@ -15,8 +15,9 @@ use iroh::{
     protocol::{Router, RouterBuilder},
 };
 use moq_net::{Path, Prefix, Prefixes, announce};
+use n0_watcher::Watcher as _;
 
-use crate::{Error, Grant, Node, NodeConfig, PeerArea, policy::Open};
+use crate::{Error, Grant, Node, NodeConfig, PeerArea, Session, policy::Open};
 
 /// The default bound of [`step`] and [`eventually`].
 ///
@@ -130,6 +131,27 @@ pub async fn routed(node: &Node, path: &str) {
         }
     })
     .await;
+}
+
+/// Waits until `node` holds a session with `peer`, and returns it.
+///
+/// Waits without a bound. Wrap it in [`step`].
+///
+/// # Panics
+///
+/// Panics if the watcher of `node`'s sessions disconnects first.
+pub async fn session_with(node: &Node, peer: EndpointId) -> Session {
+    let mut sessions = node.sessions();
+    loop {
+        if let Some(session) = sessions
+            .get()
+            .into_iter()
+            .find(|session| session.peer() == peer)
+        {
+            return session;
+        }
+        sessions.updated().await.expect("the node is alive");
+    }
 }
 
 /// A node mounted on a router, on an [`endpoint`].

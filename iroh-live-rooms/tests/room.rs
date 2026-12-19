@@ -14,7 +14,10 @@ use std::{
 
 use common::{Peer, TIMEOUT, two_peers_in_room, wait_for_state};
 use iroh::EndpointId;
-use iroh_live_node::{Publication, test_util::step};
+use iroh_live_node::{
+    Publication,
+    test_util::{session_with, step},
+};
 use iroh_live_rooms::{Error, MemberConnection, Room, RoomState, RoomTicket, chat::Chat};
 use moq_net::{SessionError, Timestamp, announce, broadcast, track};
 use n0_future::task::AbortOnDropHandle;
@@ -28,16 +31,12 @@ const DATA_TRACK: &str = "data";
 #[tokio::test]
 async fn leaving_ends_a_pending_read() {
     let (a, room_a, b, room_b) = two_peers_in_room().await;
-    wait_for_state(&room_b, "a listed", |s| s.members.contains_key(&a.id())).await;
+    wait_for_state(&room_b, "a listed", listed(a.id(), true)).await;
     let read = room_b.subscribe(a.id(), "not-published");
     tokio::pin!(read);
     tokio::select! {
         result = &mut read => panic!("early result {result:?}"),
-        () = step("connected", async {
-            while b.node.sessions().get().is_empty() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }) => {}
+        _ = step("connected", session_with(&b.node, a.id())) => {}
     }
     room_b.leave().await;
     let result = tokio::time::timeout(Duration::from_secs(2), &mut read).await;
@@ -56,6 +55,11 @@ fn publish_counter(
     let publication: Publication = room.publish(name)?.build()?;
     let writer = counting_into(publication.broadcast());
     Ok((publication, writer))
+}
+
+/// Returns a predicate that holds once a room state lists `member` if `listed`, or no longer does if not.
+fn listed(member: EndpointId, listed: bool) -> impl Fn(&RoomState) -> bool + Copy {
+    move |state| state.members.contains_key(&member) == listed
 }
 
 /// Returns a predicate that holds once a room state lists `member` with a `cam` broadcast.
@@ -193,13 +197,10 @@ async fn ending_a_broadcast_keeps_the_member() {
 async fn leaving_is_seen_at_once() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let a = peer_a.id();
-    wait_for_state(&room_b, "b sees a", |state| state.members.contains_key(&a)).await;
+    wait_for_state(&room_b, "b sees a", listed(a, true)).await;
 
     room_a.leave().await;
-    wait_for_state(&room_b, "a is gone", |state| {
-        !state.members.contains_key(&a)
-    })
-    .await;
+    wait_for_state(&room_b, "a is gone", listed(a, false)).await;
 
     let err = room_a
         .subscribe(peer_b.id(), "cam")
@@ -284,7 +285,7 @@ async fn a_member_that_reconnects_is_connected_again() {
     let _cam = publish_counter(&room_a, "cam").expect("publish");
     let (a, b) = (peer_a.id(), peer_b.id());
     wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
-    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    wait_for_state(&room_a, "a sees b", listed(b, true)).await;
 
     let subscription = tokio::time::timeout(TIMEOUT, room_b.subscribe(a, "cam"))
         .await
@@ -331,45 +332,8 @@ async fn a_connected_member_that_leaves_is_removed() {
     wait_for_state(&room_b, "b sees a connected", connected(a, true)).await;
 
     room_a.leave().await;
-    wait_for_state(&room_b, "a is gone", |state| {
-        !state.members.contains_key(&a)
-    })
-    .await;
+    wait_for_state(&room_b, "a is gone", listed(a, false)).await;
 
-    peer_a.shutdown().await;
-    peer_b.shutdown().await;
-}
-
-/// A room broadcast reaches members only, while a public one reaches anyone.
-#[tokio::test]
-#[traced_test]
-async fn room_broadcasts_are_private() {
-    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
-    let _cam = publish_counter(&room_a, "cam").expect("publish");
-    let a = peer_a.id();
-    let private_path = room_a.path_for(a, "cam").expect("a path");
-    // At a's own live path, outside the room.
-    let public: Publication = peer_a.node.publish("public").build().expect("publish");
-    let _public_writer = counting_into(public.broadcast());
-    wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
-    room_b
-        .subscribe(a, "cam")
-        .await
-        .expect("a member subscribes");
-
-    // The outsider lets every peer publish under the room's root, so only
-    // the audience of a's room broadcast keeps it out.
-    let outsider = Peer::spawn_granting(&[room_a.ticket().room_id().root().as_str()]).await;
-    tokio::time::timeout(TIMEOUT, outsider.node.subscribe(public.path()).from(a))
-        .await
-        .expect("timed out")
-        .expect("the public broadcast is there for anyone");
-    assert!(
-        refused(&outsider, private_path.as_str(), a).await,
-        "a peer outside the room resolved a room broadcast"
-    );
-
-    outsider.shutdown().await;
     peer_a.shutdown().await;
     peer_b.shutdown().await;
 }
@@ -385,10 +349,10 @@ async fn refused(peer: &Peer, path: &str, publisher: EndpointId) -> bool {
         .is_err()
 }
 
-/// A member in two rooms shows each room's broadcast to that room's members only.
+/// A member in two rooms shows each room's broadcast to that room's members only, and a public one to anyone.
 ///
-/// Bob and Carol each let every peer publish under the root of the room they
-/// are not in. So their own nodes accept both of Alice's paths, and only the
+/// A read of a path lets its publisher announce it to the reader's node, so
+/// Bob's and Carol's own nodes accept both of Alice's room paths, and only the
 /// audience of each of Alice's publications keeps the other room's member out.
 #[tokio::test]
 #[traced_test]
@@ -396,13 +360,16 @@ async fn a_member_in_two_rooms_is_visible_per_room() {
     let (ticket_x, ticket_y) = (RoomTicket::generate(), RoomTicket::generate());
     let peer_a = Peer::spawn().await;
     let room_x = peer_a.join(&ticket_x, "alice").await;
-    let peer_b = Peer::spawn_granting(&[ticket_y.room_id().root().as_str()]).await;
+    let peer_b = Peer::spawn().await;
     let room_bx = peer_b.join(&room_x.ticket(), "bob").await;
     let room_y = peer_a.join(&ticket_y, "alice").await;
-    let peer_c = Peer::spawn_granting(&[ticket_x.room_id().root().as_str()]).await;
+    let peer_c = Peer::spawn().await;
     let room_cy = peer_c.join(&room_y.ticket(), "carol").await;
     let _cam_x = publish_counter(&room_x, "cam").expect("publish");
     let _cam_y = publish_counter(&room_y, "cam").expect("publish");
+    // At Alice's own live path, outside both rooms.
+    let public: Publication = peer_a.node.publish("public").build().expect("publish");
+    let _public_writer = counting_into(public.broadcast());
     let a = peer_a.id();
     let path_x = room_x.path_for(a, "cam").expect("a path");
     let path_y = room_y.path_for(a, "cam").expect("a path");
@@ -421,6 +388,12 @@ async fn a_member_in_two_rooms_is_visible_per_room() {
     );
     assert!(bob_refused, "bob resolved alice's broadcast in room y");
     assert!(carol_refused, "carol resolved alice's broadcast in room x");
+    step(
+        "carol reads alice's public broadcast",
+        peer_c.node.subscribe(public.path()).from(a),
+    )
+    .await
+    .expect("the public broadcast is there for anyone");
 
     peer_c.shutdown().await;
     peer_a.shutdown().await;
@@ -540,10 +513,7 @@ async fn a_member_that_leaves_loses_the_paths() {
     until_announced(&mut updates, path.as_str(), true).await;
 
     room_b.leave().await;
-    wait_for_state(&room_a, "b is gone", |state| {
-        !state.members.contains_key(&b)
-    })
-    .await;
+    wait_for_state(&room_a, "b is gone", listed(b, false)).await;
     until_announced(&mut updates, path.as_str(), false).await;
 
     peer_a.shutdown().await;
@@ -601,12 +571,9 @@ async fn a_publication_held_across_a_rejoin_reaches_the_members() {
 
     room_a.leave().await;
     drop(room_a);
-    wait_for_state(&room_b, "a is gone", |state| {
-        !state.members.contains_key(&a)
-    })
-    .await;
+    wait_for_state(&room_b, "a is gone", listed(a, false)).await;
     let room_a = peer_a.join(&ticket, "alice").await;
-    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    wait_for_state(&room_a, "a sees b", listed(b, true)).await;
     wait_for_state(&room_b, "b lists a's cam again", lists_cam(a)).await;
     step("b reads a's cam", room_b.subscribe(a, "cam"))
         .await
@@ -627,7 +594,7 @@ async fn a_rejoin_while_a_left_handle_lives_succeeds() {
     let (a, b) = (peer_a.id(), peer_b.id());
     room_a.leave().await;
     let again = peer_a.join(&room_a.ticket(), "alice").await;
-    wait_for_state(&again, "a sees b", |state| state.members.contains_key(&b)).await;
+    wait_for_state(&again, "a sees b", listed(b, true)).await;
     let _cam = publish_counter(&again, "cam").expect("publish");
     wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
     step("b reads a's cam", room_b.subscribe(a, "cam"))
@@ -688,13 +655,10 @@ async fn a_join_right_after_a_leave_joins_anew() {
 async fn dropping_the_last_handle_leaves_the_room() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let a = peer_a.id();
-    wait_for_state(&room_b, "b sees a", |state| state.members.contains_key(&a)).await;
+    wait_for_state(&room_b, "b sees a", listed(a, true)).await;
 
     drop(room_a);
-    wait_for_state(&room_b, "a is gone", |state| {
-        !state.members.contains_key(&a)
-    })
-    .await;
+    wait_for_state(&room_b, "a is gone", listed(a, false)).await;
 
     peer_a.shutdown().await;
     peer_b.shutdown().await;
@@ -710,17 +674,14 @@ async fn dropping_the_last_handle_leaves_the_room() {
 async fn shutdown_waits_for_a_dropped_room() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let (a, b) = (peer_a.id(), peer_b.id());
-    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    wait_for_state(&room_a, "a sees b", listed(b, true)).await;
     let mut state_a = room_a.state();
 
     drop(room_a);
     step("timed out leaving", peer_a.rooms.shutdown()).await;
     let cleared = state_a.get().members.is_empty();
     assert!(cleared || !state_a.is_connected(), "a's leave is done");
-    wait_for_state(&room_b, "a is gone", |state| {
-        !state.members.contains_key(&a)
-    })
-    .await;
+    wait_for_state(&room_b, "a is gone", listed(a, false)).await;
 
     peer_a.shutdown().await;
     peer_b.shutdown().await;
@@ -737,7 +698,7 @@ async fn shutdown_waits_for_a_dropped_room() {
 async fn a_rejoin_waits_for_the_dropped_room_to_leave() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let (a, b) = (peer_a.id(), peer_b.id());
-    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    wait_for_state(&room_a, "a sees b", listed(b, true)).await;
     let ticket = room_a.ticket();
     let mut state_a = room_a.state();
 
@@ -748,10 +709,7 @@ async fn a_rejoin_waits_for_the_dropped_room_to_leave() {
         cleared || !state_a.is_connected(),
         "the old room left first"
     );
-    wait_for_state(&room_b, "b lists a again", |state| {
-        state.members.contains_key(&a)
-    })
-    .await;
+    wait_for_state(&room_b, "b lists a again", listed(a, true)).await;
 
     peer_a.shutdown().await;
     peer_b.shutdown().await;
@@ -766,7 +724,7 @@ async fn a_rejoin_waits_for_the_dropped_room_to_leave() {
 async fn joining_a_joined_room_returns_it() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let (a, b) = (peer_a.id(), peer_b.id());
-    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    wait_for_state(&room_a, "a sees b", listed(b, true)).await;
 
     let again = peer_a.join(&room_b.ticket(), "ada").await;
     drop(room_a);
@@ -826,10 +784,7 @@ async fn a_member_may_publish_only_at_its_own_room_paths() {
     // Through c, so c learns of mallory from mallory itself.
     let _room_m = mallory.join(&room_c.ticket(), "mallory").await;
     let (b, m) = (peer_b.id(), mallory.id());
-    wait_for_state(&room_c, "c sees mallory", |state| {
-        state.members.contains_key(&m)
-    })
-    .await;
+    wait_for_state(&room_c, "c sees mallory", listed(m, true)).await;
     let session = step(
         "timed out connecting",
         peer_c.node.connect(mallory.endpoint.addr()),

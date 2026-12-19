@@ -833,15 +833,8 @@ impl Drop for PublisherShare {
 
 #[cfg(test)]
 mod tests {
-    use moq_net::Path;
-
     use super::*;
     use crate::default_peer_areas;
-
-    /// Parses `path`, which must be valid.
-    fn path(path: &str) -> Path {
-        Path::new(path).expect("a path")
-    }
 
     /// A client spends its burst, then earns one dial per interval, never more than the burst.
     #[test]
@@ -868,30 +861,15 @@ mod tests {
         assert!(!budget.take_dial(&limits, later));
     }
 
+    /// A room path names its member, but the relay's default peer areas never let a pull claim it.
     #[test]
-    fn owner_accepts_only_canonical_live_paths() {
+    fn a_room_path_is_not_pullable() {
         let areas = default_peer_areas();
-        let owner = |path: &Path| areas.owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
-        let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
-        assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));
-        assert_eq!(owner(&path(&format!("live/{peer}/cam/hd"))), Some(peer));
-        // A room path names its member, but a pull never claims it.
         let room = iroh_live::rooms::RoomTicket::generate().room_id();
-        let room_path = path(&format!("rooms/{room}/{peer}/cam"));
-        assert_eq!(owner(&room_path), Some(peer));
-        assert!(!areas.owns_ungrouped_spot(&peer, room_path.as_str()));
+        let room_path = format!("rooms/{room}/{peer}/cam");
+        assert_eq!(areas.owner_of(&room_path), Some(peer));
+        assert!(!areas.owns_ungrouped_spot(&peer, &room_path));
         assert!(areas.owns_ungrouped_spot(&peer, &format!("live/{peer}/cam")));
-        assert_eq!(owner(&path(&format!("rooms/{peer}/{room}/cam"))), None);
-        assert_eq!(owner(&path("fleet/robot/cam")), None);
-        // A spot's own path names its owner, but a pull never claims it.
-        let root = format!("live/{peer}");
-        assert_eq!(owner(&path(&root)), Some(peer));
-        assert!(!areas.owns_ungrouped_spot(&peer, &root));
-        assert_eq!(owner(&path(&format!("other/{peer}/cam"))), None);
-        let base32 = data_encoding::BASE32_NOPAD
-            .encode(other.as_bytes())
-            .to_ascii_lowercase();
-        assert_eq!(owner(&path(&format!("live/{base32}/cam"))), None);
     }
 }

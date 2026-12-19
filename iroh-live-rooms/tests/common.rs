@@ -4,8 +4,7 @@
 
 pub(crate) use iroh_live_node::test_util::TIMEOUT;
 use iroh_live_node::{
-    Grant, NodeConfig,
-    policy::Open,
+    NodeConfig,
     test_util::{TestNode, step},
 };
 use iroh_live_rooms::{Room, RoomService, RoomState, RoomTicket};
@@ -26,20 +25,6 @@ impl Peer {
     /// publish at their own room paths.
     pub(crate) async fn spawn() -> Self {
         Self::spawn_with(NodeConfig::default()).await
-    }
-
-    /// Spawns a peer that lets every peer publish under each of `prefixes`.
-    ///
-    /// Under the root of a room, the node keeps each peer to its spot, and
-    /// while this peer is in the room, every other peer out.
-    pub(crate) async fn spawn_granting(prefixes: &[&str]) -> Self {
-        let grant = prefixes
-            .iter()
-            .try_fold(Grant::subscribe_only(), |grant, prefix| {
-                grant.with_publish_prefix(prefix)
-            })
-            .expect("prefixes");
-        Self::spawn_with(NodeConfig::default().with_policy(Open(grant))).await
     }
 
     /// Spawns a peer with `config`, which declares the rooms peer area beside `live/{peer}`.

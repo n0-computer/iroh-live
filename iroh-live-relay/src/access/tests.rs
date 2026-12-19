@@ -207,12 +207,16 @@ fn the_token_bounds_must_be_longer_than_zero() {
 
 /// Decides an iroh client with no token under `access`.
 fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
-    iroh_client(access, SessionRequest::default()).ok()
+    let peer = iroh::SecretKey::generate().public();
+    iroh_client(access, peer, SessionRequest::default()).ok()
 }
 
-/// Decides an iroh client that asked for `session` under `access`.
-fn iroh_client(access: &Access, session: SessionRequest) -> moq_ext_access::policy::Decision {
-    let peer = iroh::SecretKey::generate().public();
+/// Decides the iroh client `peer`, which asked for `session`, under `access`.
+fn iroh_client(
+    access: &Access,
+    peer: EndpointId,
+    session: SessionRequest,
+) -> moq_ext_access::policy::Decision {
     let request = PeerRequest::new(peer, session, Event::Connect);
     n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
 }
@@ -233,6 +237,7 @@ fn a_private_relay_never_takes_a_credential_for_none() {
         load(&[&public[..], &["--rcan-principal", &principal()]].concat()).expect("a principal");
     let other_kind = moq_net::setup::Token::OUT_OF_BAND + 1;
     let out_of_band = moq_net::setup::Token::OUT_OF_BAND;
+    let peer = iroh::SecretKey::generate().public();
     for (name, access) in [
         ("public only", &public_only),
         ("keyed", &keyed),
@@ -246,7 +251,7 @@ fn a_private_relay_never_takes_a_credential_for_none() {
             SessionRequest::from_setup("/", Some((other_kind, b"a.b.c"))),
             SessionRequest::from_setup("/?jwt=a.b.c", Some((out_of_band, &[0xff, 0xfe]))),
         ] {
-            let rejection = iroh_client(access, session.clone())
+            let rejection = iroh_client(access, peer, session.clone())
                 .expect_err(&format!("{name}: {session:?} took for anonymous"));
             assert_eq!(
                 rejection.code(),
@@ -257,42 +262,12 @@ fn a_private_relay_never_takes_a_credential_for_none() {
     }
     // A chain on a relay that verifies only JWTs, and the other way round.
     let chain = "rcan2:x";
-    let rejection =
-        iroh_client(&keyed, SessionRequest::default().with_token(chain)).expect_err("no principal");
+    let rejection = iroh_client(&keyed, peer, SessionRequest::default().with_token(chain))
+        .expect_err("no principal");
     assert!(rejection.reason().contains("no rcan chains"), "{rejection}");
-    let rejection =
-        iroh_client(&chains, SessionRequest::default().with_token("a.b.c")).expect_err("no key");
+    let rejection = iroh_client(&chains, peer, SessionRequest::default().with_token("a.b.c"))
+        .expect_err("no key");
     assert!(rejection.reason().contains("no JWTs"), "{rejection}");
-}
-
-/// `--auth-own-paths everyone` adds publishing at a client's own paths, and no reading.
-#[test]
-fn an_anonymous_client_with_public_own_paths_reads_nothing() {
-    let key = principal();
-    let access =
-        load(&["--rcan-principal", &key, "--auth-own-paths", "everyone"]).expect("private");
-    let (peer, other) = (
-        iroh::SecretKey::generate().public(),
-        iroh::SecretKey::generate().public(),
-    );
-    let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-    let grant =
-        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
-            .expect("an anonymous publisher is admitted");
-    let own = format!("live/{peer}/cam");
-    assert!(grant.allows_publish(&own), "{own}");
-    assert!(!grant.allows_subscribe(&own), "{own}");
-    // No list names a member's paths under every room, so a room needs a token.
-    assert!(!grant.allows_publish(&format!("rooms/abc/{peer}/cam")));
-    for foreign in [
-        format!("live/{other}/cam"),
-        format!("rooms/abc/{other}/cam"),
-        "demo/cam".to_owned(),
-    ] {
-        assert!(!grant.allows_publish(&foreign), "{foreign}");
-        assert!(!grant.allows_subscribe(&foreign), "{foreign}");
-    }
-    assert!(grant.subscribe.is_empty(), "{:?}", grant.subscribe);
 }
 
 #[test]
@@ -446,14 +421,12 @@ fn a_principal_decides_iroh_clients_by_chain() {
         SystemTime::now() + Duration::from_secs(3600),
     )
     .to_token();
-    let request = PeerRequest::new(
+    let grant = iroh_client(
+        &access,
         device.public(),
         SessionRequest::default().with_token(chain),
-        Event::Connect,
-    );
-    let grant =
-        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
-            .expect("the principal's chain");
+    )
+    .expect("the principal's chain");
     assert!(grant.allows_subscribe("demo/stage"));
     assert!(!grant.allows_subscribe("live/someone/cam"));
 }
@@ -542,39 +515,49 @@ fn a_peer_area_may_not_overlap_another() {
 }
 
 /// The open mode and `--auth-own-paths` give a client its spot in each ungrouped area, and none in a group's area.
+///
+/// No list names a member's paths under every room, so a room needs a token.
+/// `--auth-own-paths everyone` adds publishing alone, and no reading.
 #[test]
 fn the_open_and_own_paths_grants_keep_spots_in_ungrouped_areas_only() {
     let key = principal();
     let peer = iroh::SecretKey::generate().public();
     let other = iroh::SecretKey::generate().public();
-    for args in [
-        &["--auth-open", "--peer-area", "fleet/{peer}"][..],
-        &[
-            "--rcan-principal",
-            &key,
-            "--auth-own-paths",
-            "everyone",
-            "--peer-area",
-            "fleet/{peer}",
-        ][..],
+    for (args, reads) in [
+        (&["--auth-open", "--peer-area", "fleet/{peer}"][..], true),
+        (
+            &[
+                "--rcan-principal",
+                &key,
+                "--auth-own-paths",
+                "everyone",
+                "--peer-area",
+                "fleet/{peer}",
+            ][..],
+            false,
+        ),
     ] {
         let access = load(args).expect("valid");
-        let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-        let grant = n0_future::future::block_on(DynPolicy::decide(
-            &*access.default_iroh_policy(),
-            &request,
-        ))
-        .expect("admitted");
+        let grant = iroh_client(&access, peer, SessionRequest::default()).expect("admitted");
         for own in [format!("live/{peer}/cam"), format!("fleet/{peer}/cam")] {
             assert!(grant.allows_publish(&own), "{args:?}: {own}");
         }
         for foreign in [
+            format!("live/{other}/cam"),
             format!("fleet/{other}/cam"),
             format!("rooms/abc/{peer}/cam"),
+            format!("rooms/abc/{other}/cam"),
             "fleet/cam".to_owned(),
+            "demo/cam".to_owned(),
         ] {
             assert!(!grant.allows_publish(&foreign), "{args:?}: {foreign}");
         }
+        assert_eq!(
+            !grant.subscribe.is_empty(),
+            reads,
+            "{args:?}: {:?}",
+            grant.subscribe
+        );
     }
 }
 

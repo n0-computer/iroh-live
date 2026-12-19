@@ -151,8 +151,7 @@ impl Fixture {
             .expect("failed to connect");
         let ticket = publication.ticket();
         let subscription = subscriber
-            .subscribe(ticket.path())
-            .from(ticket.publisher())
+            .subscribe_ticket(&ticket)
             .await
             .expect("failed to subscribe");
         let remote = subscription.remote_broadcast();

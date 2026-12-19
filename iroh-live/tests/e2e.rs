@@ -81,7 +81,9 @@ async fn first_frame(player: &Player) {
         .expect("video ended");
 }
 
-/// Decoded frames arrive with non-zero dimensions and non-decreasing timestamps.
+/// A viewer on the default config, which lets no peer publish into it, decodes a ticket's frames in order.
+///
+/// The frames have non-zero dimensions and non-decreasing timestamps.
 #[tokio::test]
 #[traced_test]
 async fn a_subscriber_decodes_frames_in_order() {
@@ -141,28 +143,6 @@ async fn a_subscriber_decodes_frames_in_order() {
     subscriber.shutdown().await;
 }
 
-/// A viewer on the default config, which lets no peer publish into it, plays a ticket's broadcast.
-#[tokio::test]
-#[traced_test]
-async fn a_default_config_publisher_serves_a_ticket_viewer() {
-    let publisher = Node::new(endpoint().await, NodeConfig::default());
-    let _router = serve(&publisher);
-    let publication = publish(&publisher, "hello");
-    let broadcast = publication.broadcast();
-    set_pattern(broadcast, Size::new(320, 240));
-
-    let viewer = Node::new(endpoint().await, NodeConfig::default());
-    let player = subscribe(&viewer, &publisher, "hello")
-        .await
-        .play(PlayerConfig::default())
-        .expect("failed to play");
-    first_frame(&player).await;
-
-    drop(player);
-    publisher.shutdown().await;
-    viewer.shutdown().await;
-}
-
 /// Closing a publication's `LocalBroadcast` withdraws it.
 #[tokio::test]
 #[traced_test]
@@ -179,9 +159,10 @@ async fn closing_a_local_broadcast_withdraws_its_publication() {
 
 /// Waits until `calls` lists `peer` as ringing, or no longer does.
 async fn rings(calls: &CallService<LocalBroadcast>, peer: &Node, ringing: bool) {
+    let mut watch = calls.ringing();
     tokio::time::timeout(TIMEOUT, async {
-        while calls.ringing().get().contains(&peer.id()) != ringing {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        while watch.get().contains(&peer.id()) != ringing {
+            watch.updated().await.expect("calls closed");
         }
     })
     .await
