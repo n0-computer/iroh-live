@@ -143,6 +143,21 @@ fn a_dropped_pending_rejects() {
 }
 
 #[test]
+fn a_queue_skips_a_request_nobody_waits_for() {
+    let queue = Queue::new(4);
+    let bob = request("bob");
+    let mut waiting = Box::pin(Policy::decide(&queue, &bob));
+    assert!(block_on(future::poll_once(&mut waiting)).is_none());
+    // The session gave up on its decision, as when its connection closes.
+    drop(waiting);
+    let decision = decide_queued(&queue, &request("carol"), |pending| {
+        assert_eq!(pending.request().peer(), "carol");
+        pending.admit(under("carol"));
+    });
+    assert_eq!(decision.expect("admitted"), under("carol"));
+}
+
+#[test]
 fn a_full_queue_rejects_at_once() {
     let queue = Queue::new(1);
     // The first request waits in the queue, unanswered.

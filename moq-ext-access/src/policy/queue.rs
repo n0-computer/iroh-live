@@ -16,7 +16,9 @@ use crate::PeerId;
 ///
 /// A request that finds the queue full is rejected at once with
 /// [`moq_net::SessionError::TooManyRequests`], so a slow application does not pile up
-/// sessions whose peers wait. A node also gives up on a decision after its
+/// sessions whose peers wait. A request whose session gave up on it, as when
+/// its connection closed, keeps its place until [`next`](Self::next) skips
+/// it. A node also gives up on a decision after its
 /// decide timeout, such as `NodeConfig::with_decide_timeout` in iroh-live-node,
 /// which is 10 seconds there by default. Raise it when a person answers.
 ///
@@ -76,10 +78,16 @@ impl<P: PeerId> Queue<P> {
 
     /// Waits for the next request to answer.
     ///
-    /// Returns `None` once the queue is closed and empty. Cancellation safe:
-    /// dropping the future loses no request.
+    /// Skips a request nobody waits for any more, such as one whose session
+    /// closed before its turn. Returns `None` once the queue is closed and
+    /// empty. Cancellation safe: dropping the future loses no request.
     pub async fn next(&self) -> Option<Pending<P>> {
-        self.receiver.recv().await.ok()
+        loop {
+            let pending = self.receiver.recv().await.ok()?;
+            if !pending.reply.is_closed() {
+                return Some(pending);
+            }
+        }
     }
 
     /// Closes the queue for every clone.
