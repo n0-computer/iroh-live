@@ -5,9 +5,9 @@
 > programs on this page compile against `main`, through the git dependency
 > below.
 
-This page builds two programs: a publisher that prints a ticket, and a viewer
-that plays it. They are the canonical examples, and the other pages build on
-them. Both use generated test media, so they need no camera.
+This page builds two programs, a publisher that prints a ticket and a viewer
+that plays it, and the other pages build on them. Both use generated test
+media, so they need no camera.
 
 ## Add the dependency
 
@@ -16,7 +16,7 @@ iroh-live is not on crates.io yet, so it comes from git (see
 
 ```toml
 [dependencies]
-iroh = "1.6"
+iroh = "1.7"
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full"] }
 tokio = { version = "1", features = ["full"] }
 ```
@@ -59,13 +59,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The broadcast is at the path `live/<endpoint id>/hello`, and the ticket names
-that path. It stays published while `publication` lives: the last handle to
-drop unpublishes it, so keep it in a named binding, not `let _ =`. Without
-an encoding in the spec, the video goes out in one rendition at the
-source's size, encoded only while a viewer subscribes to it.
-`MediaSpec::camera()` publishes
-the camera and the microphone instead.
+The broadcast is at the path `live/<endpoint id>/hello`, which the ticket
+names. The last `publication` handle to drop unpublishes it, so keep it in a
+named binding, not `let _ =`. Without an encoding in the spec, the video goes
+out in one rendition at the source's size, and is encoded only while a viewer
+subscribes. `MediaSpec::camera()` publishes the camera and the microphone
+instead.
 
 ## Watch
 

@@ -1,9 +1,11 @@
 # Use tokens
 
 A token lets a peer prove rights that its endpoint id alone does not give. A
-node verifies it with a `Verify` policy, and a media relay with `--auth-key`
-or `--rcan-principal`.
-[Access control](../concepts/access.md) explains where tokens fit.
+JWT is a bearer token that works for whoever holds it, and an rcan chain is
+bound to the key of the peer that presents it, so give JWTs to browsers and
+chains to iroh nodes. [Access control](../concepts/access.md#tokens) explains
+where tokens fit. A node verifies tokens with a `Verify` policy, and a media
+relay with `--auth-key` or `--rcan-principal`.
 
 ## In short
 
@@ -24,12 +26,12 @@ let link = node.attach_relay(MediaRelayConfig::iroh(relay).with_token(token.pars
 
 ## Verify tokens on a node
 
-`Verify` lets a token decide. With a token, the verifier decides, and a token
-it rejects is a rejection. Without a token, the fallback decides, which is
-`Closed` by default. The node dials with no token, so a node that dials needs
-a fallback that admits the peers it dials.
+`Verify` lets the verifier decide every peer that presents a token, and a
+token it rejects is a rejection. A peer without a token gets the fallback's
+decision, which is `Closed` by default. A node dials with no token, so a node
+that dials needs a fallback that admits the peers it dials.
 
-A JWT from moq-relay's issuer, with the `jwt` feature:
+With the `jwt` feature, `JwtVerifier` checks JWTs from moq-relay's issuer:
 
 ```rust,ignore
 use iroh_live::node::{Grant, policy::{JwtVerifier, Open, Verify}};
@@ -39,30 +41,24 @@ let policy = Verify::new(JwtVerifier::new(keys))
     .with_fallback(Open(Grant::subscribe_only()));
 ```
 
-The claims' prefixes become the grant, and the `exp` claim its expiry. A JWT
-is a bearer token: anyone who holds it may use it.
+The claims' prefixes become the grant, and the `exp` claim its expiry. The
+grant is what the token names, whatever path the peer dialed, and a token
+that grants nothing at the dialed path is refused. To keep a peer to one
+room, issue a token that names the room.
 
-The grant is what the token names, whatever path the peer dialed. The dialed
-path only admits or refuses: a token that grants nothing there is refused.
-To scope a peer to one room, issue a token that names the room.
-
-moq-auth does not check a JWT's `aud` claim, so every node and media relay
-that shares a key accepts the tokens issued for the others. Give each
-service its own key when their tokens must not cross.
-
-Each prefix covers its path and every path beneath it. moq-auth writes a
-prefix as the pattern `foo/**`, and reads `foo/**` and `foo` alike, so a
-claim that names a bare path grants its whole subtree. A claim with any other
-wildcard, such as `*/cam`, is refused, and its token must be issued again.
+Each prefix covers its path and every path beneath it. moq-auth reads `foo`
+and `foo/**` alike, and refuses a claim with any other wildcard, such as
+`*/cam`, so issue that token again without it. moq-auth does not check the
+`aud` claim either, so every node and media relay that shares a key accepts
+the tokens issued for the others. Give each service its own key when their
+tokens must not cross.
 
 ## Delegate with rcan
 
-An rcan chain is bound to a key. A *principal*, such as an account key,
-issues a capability to a key, and each holder may delegate it on, the same
-or narrower, up to eight links. The chain grants what all its links grant
-together, so a later link that names more grants no more. The last link
-must name the endpoint id of the peer that presents it, so a stolen chain is
-useless without that peer's key. With the `rcan` feature, on by default, the node that
+A *principal*, such as an account key, issues a capability to a key, and
+each holder may delegate it on, the same or narrower, up to eight links. The
+chain grants what all its links grant together, so a later link that names
+more grants no more. With the `rcan` feature, on by default, the node that
 shares `spaces/alice` verifies chains from alice's account key:
 
 ```rust,ignore
@@ -73,22 +69,21 @@ let verifier = RcanVerifier::new(alice_account.public().as_verifying_key())
 let policy = Verify::new(verifier).with_fallback(Open(Grant::subscribe_only()));
 ```
 
-A chain carries its capability in the resource form: verbs over resources
-named by path. The moq path `P` is the resource `moq/P/`. `read` lets
-the holder subscribe under `P`, `write` publish under it, and `read`
-together with `use` have a media relay pull a ticket under it. A resource
-without the trailing `/`, such as `moq/live/alice`, names a single key
-and grants nothing on a moq node, and grants over other resources are
-ignored. Any tool that writes this form can mint chains a node accepts.
-[Capability chains](../internals/auth-explained.md#capability-chains)
+A link grants verbs over resources named by path, and the moq path `P` is
+the resource `moq/P/`. `read` lets the holder subscribe under `P`, `write`
+publish under it, and `read` with `use` lets a media relay pull a ticket
+under it. A resource without the trailing `/`, such as `moq/live/alice`,
+grants nothing on a moq node, and a node ignores grants over other
+resources. Any tool that writes this form can mint chains that a node
+accepts, and [Capability chains](../internals/auth-explained.md#capability-chains)
 has the byte layout.
 
-`Chain` builds and reads chains, and `MoqCapability` names what a link
-grants, with absolute prefixes. `Chain::issue` makes the first link.
-`Chain::delegate` adds one from the key the last link names. With `None`
-it passes on the chain's whole grant, and with a capability it grants
-that, which fails with `ChainError::Wider` for a grant wider than the
-chain's. `Chain::expires` says when to sign the next device link:
+`Chain::issue` makes the first link, and `Chain::delegate` adds one from the
+key the last link names. A `MoqCapability` names what a link grants, with
+absolute prefixes. `delegate` with `None` passes on the chain's whole grant,
+and with a capability it grants that capability, or fails with
+`ChainError::Wider` when the capability is wider than the chain's grant.
+`Chain::expires` says when to sign the next device link:
 
 ```rust,ignore
 use std::time::{Duration, SystemTime};
@@ -114,11 +109,9 @@ let token: String = to_camera.to_token();
 let parsed: Chain = token.parse()?;
 ```
 
-A token is `rcan2:` followed by the lowercase base32 of the chain's binary
-form, `Chain::to_bytes`. Both forms hold the same links.
-
-The device publishes into the space at an exact path, since the path names
-alice's account and not the device's endpoint id:
+The token is `rcan2:` followed by the lowercase base32 of `Chain::to_bytes`.
+The device publishes at an exact path, since the path names alice's account
+and not the device's endpoint id:
 
 ```rust,no_run
 # use iroh_live::{Node, Publication, media::LocalBroadcast};
@@ -129,8 +122,8 @@ let cam: Publication<LocalBroadcast> = device.publish_at("spaces/alice/bob/cam")
 # }
 ```
 
-The device presents the encoded chain with `ConnectOpts::with_token` when it
-dials. [`iroh-live-node/examples/delegated_publisher.rs`](../../iroh-live-node/examples/delegated_publisher.rs)
+The device presents the chain with `ConnectOpts::with_token` when it dials.
+[`iroh-live-node/examples/delegated_publisher.rs`](../../iroh-live-node/examples/delegated_publisher.rs)
 issues, delegates and presents a chain, with both sides in one process:
 
 ```sh
@@ -140,11 +133,15 @@ cargo run -p iroh-live-node --example delegated_publisher
 ## Tokens for a relay link
 
 A relay link presents its tokens on every dial, the first as the connection
-credential. A JWT and an rcan chain travel the same way. `MediaRelayLink::tokens().set`
-replaces them on a live link, before the old ones expire. A session keeps
-the token it opened with, so renewing it is a reconnect: when the old token
-expires, `iroh-live-relay` asks the link to reconnect, and the link dials
-with the new token without reporting a refusal:
+credential, and a JWT and an rcan chain travel the same way. A `Chain`
+converts into a `Token` with `Token::from(chain)`, and the node must be bound
+with the key the chain's last link names, through
+`EndpointConfig::with_secret_key`.
+
+A session keeps the token it opened with, so a new token takes effect on the
+next dial. `MediaRelayLink::tokens().set` replaces the tokens on a live link.
+Set them before the old ones expire: at expiry `iroh-live-relay` asks the
+link to reconnect, and the link dials with the new token without a refusal.
 
 ```rust,no_run
 use iroh::EndpointId;
@@ -162,29 +159,20 @@ fn attach_with_token(
 }
 ```
 
-A `Chain` converts into a `Token` with `Token::from(chain)`, or `chain.into()`
-where a `Token` is expected. A chain needs an `iroh://` relay link, and a node
-bound with the key its last link names, through
-`EndpointConfig::with_secret_key`.
-
 When the media relay refuses the token, the link reports
-`MediaRelayStatus::Refused(Refusal::Unauthorized)`, or `Refusal::Expired` for an
-expired one, and keeps redialing with backoff. Set a fresh token to get back
-in.
+`MediaRelayStatus::Refused(Refusal::Unauthorized)`, or `Refusal::Expired` for
+an expired one, and keeps redialing with backoff until you set a fresh token.
 
 ## On the media relay
 
-A media relay with `--auth-key` or `--rcan-principal` is private.
-[Unidentified clients](../reference/relay.md#access), such as browsers,
-present bearer tokens (JWTs), and identified clients, iroh nodes, present
-JWTs or key-bound rcan chains from a `--rcan-principal` key. Prefer chains
-for iroh nodes: a chain is bound to the client's endpoint id, while a JWT
-works for whoever holds it. The
+`--auth-key` makes a media relay verify JWTs, which both browsers and iroh
+nodes can present, and `--rcan-principal` makes it accept chains from that
+key, which only iroh nodes can present. Either makes it private. The
 [media relay's access reference](../reference/relay.md#access) says what each
 token grants, and how pulls and token lifetimes work.
 
 With `irl`, keys and chains come from the command line. `irl key <NAME>`
-prints the public key of a stored key and makes the key on first use. Keys
+prints the public key of a stored key, and makes the key on first use. Keys
 live in `<config dir>/iroh-live/secret_keys/`, readable by this user only.
 The operator keeps the principal key, and each member and device has its
 own:
@@ -209,9 +197,9 @@ irl rcan delegate alice.chain --key alice --to <CAM_KEY> --ttl 8h --out cam.chai
 irl publish --key cam --relay <RELAY_ENDPOINT_ID> --relay-token-file cam.chain
 ```
 
-A JWT works the same way from `irl`: `--relay-token-file publisher.jwt`, or
-the `IRL_RELAY_TOKEN` environment variable. Avoid `--relay-token <TOKEN>`,
-since other users of the machine can read a command line.
+A JWT works the same way: `--relay-token-file publisher.jwt`, or the
+`IRL_RELAY_TOKEN` environment variable. Avoid `--relay-token <TOKEN>`, since
+other users of the machine can read a command line.
 
 ## Where to go next
 
