@@ -160,7 +160,8 @@ then the remote member itself, then a trusted media relay. A read that had
 to fall back moves to the serving member once it serves the broadcast. A
 member on a metered or slow link can take part in its site without ever
 being picked to serve the others: pass `with_ingress(false)` on
-`PeerGroupOptions` or `JoinOptions`.
+`PeerGroupOptions` or `JoinOptions`. A member that wants every other site to
+read it directly passes `with_forwarded(false)`.
 
 Who shares a site is the *site rule's* call. The built-in `DirectLan` names
 the site after the node's public IPv4 address, and admits a member only
@@ -207,9 +208,9 @@ A peer group rests on these assumptions:
   ticket is a member.
 - The ingress reads a remote member as any of its own reads, so through
   the media relays it trusts, not those the reader trusts.
-- A member whose hint names no site, including one with site forwarding
-  off, counts as remote, so the members at its site that have site
-  forwarding on may read it through their ingress.
+- Only a member whose hint names another site and lets it be forwarded
+  counts as remote. A member with site forwarding off, without a site or
+  with `with_forwarded(false)` is read directly by every member.
 - A member that drops another from its member list stops serving it, but
   the dropped member keeps reading it through its site's ingress while
   that ingress lists it. Removing a member has to reach the members at its

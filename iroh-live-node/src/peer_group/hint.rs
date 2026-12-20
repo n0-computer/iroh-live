@@ -16,6 +16,9 @@ const WILLING: u8 = 0b01;
 /// Set in the flags when a site id follows the sequence number.
 const HAS_SITE: u8 = 0b10;
 
+/// Set in the flags when the members at other sites may read the member through their ingress.
+const FORWARDED: u8 = 0b100;
+
 /// The bytes of a hint without a site: version, flags and sequence number.
 const MIN_LEN: usize = 2 + 8;
 
@@ -26,6 +29,8 @@ pub(crate) struct Hint {
     pub(crate) site: Option<SiteId>,
     /// Whether the member may pull remote broadcasts for its site.
     pub(crate) willing: bool,
+    /// Whether the members at other sites may read the member through their ingress.
+    pub(crate) forwarded: bool,
     /// Orders a member's hints: the highest wins.
     pub(crate) seq: u64,
 }
@@ -58,10 +63,20 @@ impl Hint {
     ///
     /// The sequence number starts from the wall clock, so a member that
     /// restarts still writes hints newer than its last ones.
-    pub(crate) fn next(site: Option<SiteId>, willing: bool, previous: Option<&Self>) -> Self {
+    pub(crate) fn next(
+        site: Option<SiteId>,
+        willing: bool,
+        forwarded: bool,
+        previous: Option<&Self>,
+    ) -> Self {
         let now = now_ms();
         let seq = previous.map_or(now, |previous| now.max(previous.seq.saturating_add(1)));
-        Self { site, willing, seq }
+        Self {
+            site,
+            willing,
+            forwarded,
+            seq,
+        }
     }
 
     /// Reports whether the hint is dated more than `slack` after this node's clock.
@@ -78,6 +93,9 @@ impl Hint {
         }
         if self.site.is_some() {
             flags |= HAS_SITE;
+        }
+        if self.forwarded {
+            flags |= FORWARDED;
         }
         let mut bytes = Vec::with_capacity(MIN_LEN + 8);
         bytes.extend([VERSION, flags]);
@@ -109,6 +127,7 @@ impl Hint {
         Ok(Self {
             site,
             willing: flags & WILLING != 0,
+            forwarded: flags & FORWARDED != 0,
             seq,
         })
     }
@@ -137,11 +156,13 @@ mod tests {
             Hint {
                 site: Some(site()),
                 willing: true,
+                forwarded: false,
                 seq: 42,
             },
             Hint {
                 site: None,
                 willing: false,
+                forwarded: true,
                 seq: u64::MAX,
             },
         ] {
@@ -154,6 +175,7 @@ mod tests {
         let hint = Hint {
             site: Some(site()),
             willing: true,
+            forwarded: true,
             seq: 3,
         };
         let mut bytes = hint.encode();
@@ -169,6 +191,7 @@ mod tests {
         let mut bytes = Hint {
             site: Some(site()),
             willing: true,
+            forwarded: true,
             seq: 1,
         }
         .encode();
@@ -178,18 +201,18 @@ mod tests {
 
     #[test]
     fn a_later_hint_is_newer_than_the_last() {
-        let first = Hint::next(None, true, None);
+        let first = Hint::next(None, true, true, None);
         let far_ahead = Hint {
             seq: u64::MAX - 1,
             ..first
         };
-        assert!(Hint::next(None, true, Some(&first)).seq > first.seq);
-        assert_eq!(Hint::next(None, true, Some(&far_ahead)).seq, u64::MAX);
+        assert!(Hint::next(None, true, true, Some(&first)).seq > first.seq);
+        assert_eq!(Hint::next(None, true, true, Some(&far_ahead)).seq, u64::MAX);
     }
 
     #[test]
     fn a_hint_dated_far_ahead_is_ahead() {
-        let now = Hint::next(None, true, None);
+        let now = Hint::next(None, true, true, None);
         let slack = Duration::from_secs(60);
         assert!(!now.is_ahead(slack));
         let ahead = Hint {

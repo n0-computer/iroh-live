@@ -110,6 +110,13 @@ impl JoinOptions {
         self.peer_group = self.peer_group.with_ingress(ingress);
         self
     }
+
+    /// Lets the members at other sites read this member through their site's ingress, as [`PeerGroupOptions::with_forwarded`] does.
+    #[must_use]
+    pub fn with_forwarded(mut self, forwarded: bool) -> Self {
+        self.peer_group = self.peer_group.with_forwarded(forwarded);
+        self
+    }
 }
 
 /// Rooms on one endpoint.

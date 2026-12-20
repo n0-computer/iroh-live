@@ -45,10 +45,10 @@ impl PlanInput<'_> {
     /// Returns the ingress of each remote member: this node, or a willing member of `admitted`.
     ///
     /// `admitted` are the members of the site this node's rule admits. Members
-    /// whose hint names another site, or no hint, are remote. The willing
-    /// admitted member with the highest rendezvous score is a remote member's
-    /// ingress, so a member the rule refuses never wins. A node alone at its
-    /// site plans nothing.
+    /// whose hint names another site and lets them be forwarded are remote,
+    /// and the others are read directly. The willing admitted member with the
+    /// highest rendezvous score is a remote member's ingress, so a member the
+    /// rule refuses never wins. A node alone at its site plans nothing.
     pub(crate) fn plan(&self, admitted: &BTreeSet<EndpointId>) -> BTreeMap<EndpointId, EndpointId> {
         let site_members = self.site_members();
         if site_members.is_empty() {
@@ -62,8 +62,14 @@ impl PlanInput<'_> {
             .copied()
             .chain(self.own_hint.willing.then_some(self.own))
             .collect();
+        let forwarded = |member: &&EndpointId| {
+            self.hints
+                .get(*member)
+                .is_some_and(|hint| hint.forwarded && hint.site.is_some())
+        };
         self.members
             .difference(&site_members)
+            .filter(forwarded)
             .filter_map(|remote| Some((*remote, pick(self.root, remote, &candidates)?)))
             .collect()
     }
@@ -125,6 +131,7 @@ mod tests {
                     Hint {
                         site: site.map(|site| SiteId::from_bytes([site; 8])),
                         willing: true,
+                        forwarded: true,
                         seq: 1,
                     },
                 );
@@ -157,7 +164,7 @@ mod tests {
 
     #[test]
     fn every_member_of_a_site_names_one_ingress_per_remote_member() {
-        let fixture = Fixture::new(&[Some(1), Some(1), Some(1), Some(2), Some(2), None]);
+        let fixture = Fixture::new(&[Some(1), Some(1), Some(1), Some(2), Some(2)]);
         let plans: Vec<Plan> = (0..3).map(|n| fixture.plan(n)).collect();
         assert_eq!(plans[0], plans[1]);
         assert_eq!(plans[0], plans[2]);
@@ -173,6 +180,17 @@ mod tests {
         for n in 0..4 {
             assert_eq!(fixture.plan(n), Plan::default(), "member {n}");
         }
+    }
+
+    /// A member without a hint, without a site, or that does not let itself be forwarded is read directly.
+    #[test]
+    fn only_a_forwarded_member_at_another_site_is_remote() {
+        let mut fixture = Fixture::new(&[Some(1), Some(1), Some(2), Some(2), None, None]);
+        let direct = fixture.ids[3];
+        fixture.hints.get_mut(&direct).expect("a hint").forwarded = false;
+        fixture.hints.remove(&fixture.ids[5]);
+        let remote: BTreeSet<EndpointId> = fixture.plan(0).into_keys().collect();
+        assert_eq!(remote, BTreeSet::from([fixture.ids[2]]));
     }
 
     #[test]

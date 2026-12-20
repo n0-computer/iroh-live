@@ -88,7 +88,9 @@
 //! at the site can make itself the ingress for any remote member by choosing
 //! its key, so with the default rule anyone who holds the ticket and can
 //! receive at an address on the site's network can stand in for every
-//! remote member. Reads fall back to the remote member when the ingress
+//! remote member. A member that joins without site forwarding, or with
+//! [`JoinOptions::with_forwarded`] off, is read directly by every member.
+//! Reads fall back to the remote member when the ingress
 //! stops serving, but not when it stalls, so an ingress that stalls a
 //! remote member also mutes that member's chat and values here. To get away
 //! from it, refuse it in a rule passed with [`JoinOptions::with_site_rule`]

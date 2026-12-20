@@ -28,13 +28,16 @@ The code lives in `iroh-live-node/src/peer_group/`:
   at one site. Such deployments pass their own rule.
 - **Hints** (`hint.rs`). A member's hint names its site and says whether
   it is willing to pull for the site, which
-  `PeerGroupOptions::with_ingress(false)` turns off, under a version byte and a sequence
-  number that only grows. The application carries the hints, as rooms do
+  `PeerGroupOptions::with_ingress(false)` turns off, and whether the other
+  sites may read it through their ingress, which `with_forwarded(false)`
+  turns off, under a version byte and a sequence number that only grows. The application carries the hints, as rooms do
   over gossip, and attributes each to its sender, as it does the member
   list. `PeerGroup::apply_hint` takes the newest hint of each member,
   refuses one dated more than five minutes ahead, and drops a member's hint
   when the member leaves the list or sends an empty one.
-- **The plan** (`plan.rs`). For each remote member, the willing members
+- **The plan** (`plan.rs`). A remote member is one whose hint names
+  another site and lets it be forwarded; every other member is read
+  directly. For each remote member, the willing members
   whose hints name this node's site and that the rule admits rank by
   rendezvous hashing over the root, the remote member and their own id,
   and the first is the ingress. Honest members of a site admit each other,

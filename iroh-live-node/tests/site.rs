@@ -155,8 +155,8 @@ async fn members_with(rules: Vec<Option<Lab>>, configs: Vec<NodeConfig>) -> Vec<
     members
 }
 
-/// Waits until each of `site` admits the others, and returns the index of the one that pulls `remote`.
-async fn settled(site: &[&Member], remote: EndpointId) -> usize {
+/// Waits until each of `site` admits the others.
+async fn admit_each_other(site: &[&Member]) {
     eventually("the site's members admit each other", || {
         site.iter().all(|member| {
             let admitted = member.group.site().get().members;
@@ -166,6 +166,11 @@ async fn settled(site: &[&Member], remote: EndpointId) -> usize {
         })
     })
     .await;
+}
+
+/// Waits until each of `site` admits the others, and returns the index of the one that pulls `remote`.
+async fn settled(site: &[&Member], remote: EndpointId) -> usize {
+    admit_each_other(site).await;
     let ingress: Vec<usize> = (0..site.len())
         .filter(|n| site[*n].pulls().contains(&remote))
         .collect();
@@ -658,6 +663,36 @@ async fn mixed_settings_read_directly() {
     .expect("subscribe");
     assert_eq!(served_by(&read), Some(carol.id()));
     assert!(bob.group.site().get().ingress_for.is_empty());
+    shutdown(members).await;
+}
+
+/// A member with site forwarding off is read directly, never through the ingress of a site that has it on.
+///
+/// It sends no hint, so it never agreed to have another member serve its
+/// broadcasts in its place.
+#[tokio::test]
+#[traced_test]
+async fn a_member_with_site_forwarding_off_is_never_read_through_an_ingress() {
+    let members = members(vec![Some(Lab::at("lab")), Some(Lab::at("lab")), None]).await;
+    let (site, carol) = (&members[..2], &members[2]);
+    let _cam = publish_from(
+        &carol.node.node,
+        carol.cam_of(carol.id()),
+        carol.group.audience(),
+        COUNT_STEP,
+    )
+    .expect("publish");
+    admit_each_other(&site.iter().collect::<Vec<_>>()).await;
+    for reader in site {
+        let read = step(
+            "the reader reads carol",
+            reader.node.node.subscribe(reader.cam_of(carol.id())),
+        )
+        .await
+        .expect("subscribe");
+        assert_eq!(served_by(&read), Some(carol.id()));
+        assert!(reader.pulls().is_empty(), "nobody pulls carol");
+    }
     shutdown(members).await;
 }
 

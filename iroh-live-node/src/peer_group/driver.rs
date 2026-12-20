@@ -42,6 +42,8 @@ pub(crate) struct Site {
     pub(crate) rule: Arc<dyn SiteRule>,
     /// Whether this node may serve remote members' broadcasts to its site, as its hint says.
     willing: bool,
+    /// Whether the members at other sites may read this node through their ingress, as its hint says.
+    forwarded: bool,
     #[debug(skip)]
     inputs: Mutex<Inputs>,
     /// Wakes the driver to recompute.
@@ -65,21 +67,24 @@ struct Inputs {
 const HINT_CLOCK_SLACK: Duration = Duration::from_secs(5 * 60);
 
 impl Site {
-    /// Returns the shared part of a driver with `rule`, whose hint says whether this node is `willing` to pull.
+    /// Returns the shared part of a driver with `rule`, whose hint says whether this node is `willing` to pull and may be `forwarded`.
     pub(crate) fn new(
         rule: Arc<dyn SiteRule>,
         willing: bool,
+        forwarded: bool,
         root: &Path,
         addr: &EndpointAddr,
     ) -> Self {
         let own = Hint::next(
             rule.local_site(&SiteContext::new(root, addr)),
             willing,
+            forwarded,
             None,
         );
         Self {
             rule,
             willing,
+            forwarded,
             local_hint: Watchable::new(own.encode()),
             inputs: Mutex::new(Inputs {
                 own,
@@ -132,7 +137,7 @@ impl Site {
     fn stand_down(&self) {
         let mut inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
         if inputs.own.willing {
-            inputs.own = Hint::next(inputs.own.site, false, Some(&inputs.own));
+            inputs.own = Hint::next(inputs.own.site, false, self.forwarded, Some(&inputs.own));
             self.local_hint.set(inputs.own.encode()).ok();
         }
         drop(inputs);
@@ -673,7 +678,7 @@ fn recompute(
         inputs.hints.retain(|member, _| members.contains(member));
         if inputs.own.site != local_site {
             info!(%root, site = ?local_site, "this node's site changed");
-            inputs.own = Hint::next(local_site, site.willing, Some(&inputs.own));
+            inputs.own = Hint::next(local_site, site.willing, site.forwarded, Some(&inputs.own));
             site.local_hint.set(inputs.own.encode()).ok();
         }
         (inputs.own, inputs.hints.clone())

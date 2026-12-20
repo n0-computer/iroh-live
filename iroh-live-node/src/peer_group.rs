@@ -55,6 +55,8 @@ pub struct PeerGroupOptions {
     site_rule: Option<Arc<dyn SiteRule>>,
     /// Set when this node must never be its site's ingress.
     no_ingress: bool,
+    /// Set when the members at other sites must read this node directly.
+    not_forwarded: bool,
 }
 
 impl PeerGroupOptions {
@@ -75,8 +77,8 @@ impl PeerGroupOptions {
     /// that rewrites inbound source addresses, every member. A reader that a
     /// remote member drops from its own list keeps reading it through its
     /// site's ingress while the ingress lists the reader. A member with site
-    /// forwarding off reads every member directly, but the members at its
-    /// site that have it on may read it through their ingress.
+    /// forwarding off, or [not forwarded](Self::with_forwarded), is read
+    /// directly by every member.
     #[must_use]
     pub fn with_site_forwarding(mut self, site_forwarding: bool) -> Self {
         self.site_forwarding = site_forwarding;
@@ -101,6 +103,18 @@ impl PeerGroupOptions {
     #[must_use]
     pub fn with_ingress(mut self, ingress: bool) -> Self {
         self.no_ingress = !ingress;
+        self
+    }
+
+    /// Lets the members at other sites read this node through their site's ingress, or not. On by default.
+    ///
+    /// The node says so in its hint. With this off, or with site forwarding
+    /// off, every member reads this node directly, so no other member can
+    /// serve its broadcasts in its place, at the cost of one upload per
+    /// reader.
+    #[must_use]
+    pub fn with_forwarded(mut self, forwarded: bool) -> Self {
+        self.not_forwarded = !forwarded;
         self
     }
 }
@@ -358,7 +372,13 @@ pub(crate) fn create(
     let site = options.site_forwarding.then(|| {
         let rule = options.site_rule.unwrap_or_else(|| Arc::new(DirectLan));
         let addr = shared.endpoint.watch_addr().get();
-        Arc::new(driver::Site::new(rule, !options.no_ingress, &root, &addr))
+        Arc::new(driver::Site::new(
+            rule,
+            !options.no_ingress,
+            !options.not_forwarded,
+            &root,
+            &addr,
+        ))
     });
     let mut state = shared.state.lock().expect("poisoned");
     if state.closed {
