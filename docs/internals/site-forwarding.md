@@ -120,8 +120,8 @@ path, probing it with the same backoff as any read of a covered path, up to
   nothing, or sends it late, stays there, so a hostile ingress can stall
   every remote member it serves. A read with `Via::Direct`, or a site rule
   that refuses the ingress followed by `PeerGroup::recheck_sites`, gets
-  away from it. Rooms offer neither for chat and values, which read with
-  `Via::Any`, so there only joining again without site forwarding does.
+  away from it. Room chat and values read with `Via::Any`, so there only
+  the rule and `Room::recheck_sites` do.
 - While the link a path came over is down or slow, the ingress cannot ask
   about the path, so it keeps the claim, and reads of a path the member
   dropped fail until the link answers again.

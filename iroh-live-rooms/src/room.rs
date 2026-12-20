@@ -195,6 +195,17 @@ impl Room {
         self.inner.peer_group.site()
     }
 
+    /// Asks the room's site rule again after application data it reads changed.
+    ///
+    /// The node does so itself only when addresses, members, hints or
+    /// connections change. Call this, for example, once a rule passed with
+    /// [`JoinOptions::with_site_rule`](crate::JoinOptions::with_site_rule)
+    /// refuses an ingress that stalls a remote member: the reads through
+    /// it, chat and values included, then move to the member.
+    pub fn recheck_sites(&self) {
+        self.inner.peer_group.recheck_sites();
+    }
+
     /// Returns the path of `member`'s broadcast `name`, `rooms/<room id>/<member>/<name>`.
     ///
     /// # Errors

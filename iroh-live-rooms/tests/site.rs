@@ -4,7 +4,11 @@
 
 mod common;
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use common::{Peer, TIMEOUT};
 use iroh::EndpointId;
@@ -26,25 +30,44 @@ use n0_watcher::Watcher as _;
 /// gossip drops as a duplicate.
 const SETTLE: Duration = Duration::from_secs(45);
 
-/// A site rule that names the site, and admits every member while this node holds a connection with it.
+/// A site rule that names the site, and admits every member it does not refuse while this node holds a connection with it.
 #[derive(Debug, Clone)]
-struct Lab(&'static str);
+struct Lab {
+    site: &'static str,
+    /// The members the application stopped trusting, such as an ingress it saw stall.
+    refused: Arc<Mutex<BTreeSet<EndpointId>>>,
+}
+
+impl Lab {
+    /// Returns the rule of a node at site `site`.
+    fn at(site: &'static str) -> Self {
+        Self {
+            site,
+            refused: Arc::default(),
+        }
+    }
+}
 
 impl SiteRule for Lab {
     fn local_site(&self, ctx: &SiteContext<'_>) -> Option<SiteId> {
-        Some(SiteId::named(ctx.root(), self.0))
+        Some(SiteId::named(ctx.root(), self.site))
     }
 
-    fn shares_site(&self, _peer: EndpointId, link: &LinkView<'_>, _ctx: &SiteContext<'_>) -> bool {
-        link.selected().is_some()
+    fn shares_site(&self, peer: EndpointId, link: &LinkView<'_>, _ctx: &SiteContext<'_>) -> bool {
+        !self.refused.lock().expect("poisoned").contains(&peer) && link.selected().is_some()
     }
+}
+
+/// Returns join options with site forwarding on, under `rule`.
+fn under(rule: Lab) -> JoinOptions {
+    JoinOptions::default()
+        .with_site_forwarding(true)
+        .with_site_rule(rule)
 }
 
 /// Returns join options with site forwarding on, at site `site`.
 fn at(site: &'static str) -> JoinOptions {
-    JoinOptions::default()
-        .with_site_forwarding(true)
-        .with_site_rule(Lab(site))
+    under(Lab::at(site))
 }
 
 /// Publishes a `cam` broadcast into `room` whose `data` track writes a counter.
@@ -95,6 +118,12 @@ async fn read_cam(room: &Room, member: EndpointId) -> Subscription {
         .await
         .expect("timed out subscribing")
         .expect("subscribe");
+    read_frame(&subscription).await;
+    subscription
+}
+
+/// Reads one frame of the `cam` broadcast `subscription` serves now.
+async fn read_frame(subscription: &Subscription) {
     let mut track = subscription
         .broadcast()
         .track("data")
@@ -109,7 +138,11 @@ async fn read_cam(room: &Room, member: EndpointId) -> Subscription {
         .expect("track failed")
         .expect("track ended");
     group.read_frame().await.expect("group").expect("a frame");
-    subscription
+}
+
+/// Returns the peer of the session serving `read`.
+fn served_by(read: &Subscription) -> Option<EndpointId> {
+    read.session().map(|session| session.peer())
 }
 
 /// Waits until `room` lists `members`.
@@ -149,6 +182,27 @@ fn has_session(peer: &Peer, other: EndpointId) -> bool {
         .any(|session| session.peer() == other)
 }
 
+/// Waits until alice and bob share the lab and one of them pulls carol, and reports whether alice does.
+async fn alice_pulls_carol(rooms: [&Room; 3], [a, b, c]: [EndpointId; 3]) -> bool {
+    let [room_a, room_b, room_c] = rooms;
+    // Carol offers her cam only to the members she knows of.
+    wait_for_members(room_a, &[b, c]).await;
+    wait_for_members(room_b, &[a, c]).await;
+    wait_for_members(room_c, &[a, b]).await;
+    wait_for_site(room_a, &[b]).await;
+    wait_for_site(room_b, &[a]).await;
+    wait_for_site(room_c, &[]).await;
+    tokio::time::timeout(SETTLE, async {
+        let pulls = |room: &Room| room.site().get().ingress_for.contains(&c);
+        while pulls(room_a) == pulls(room_b) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for one member at the lab to pull carol");
+    room_a.site().get().ingress_for.contains(&c)
+}
+
 /// Members at one site find each other from hints on the gossip, and read a remote member through one of them.
 #[tokio::test]
 #[traced_test]
@@ -165,38 +219,74 @@ async fn a_room_reads_a_remote_member_through_one_member_at_the_site() {
     let (a, b, c) = (alice.id(), bob.id(), carol.id());
 
     let _cam = publish_cam(&room_c);
-    // Carol offers her cam only to the members she knows of.
-    wait_for_members(&room_a, &[b, c]).await;
-    wait_for_members(&room_b, &[a, c]).await;
-    wait_for_members(&room_c, &[a, b]).await;
-    wait_for_site(&room_a, &[b]).await;
-    wait_for_site(&room_b, &[a]).await;
-    wait_for_site(&room_c, &[]).await;
-    tokio::time::timeout(SETTLE, async {
-        let pulls = |room: &Room| room.site().get().ingress_for.contains(&c);
-        while pulls(&room_a) == pulls(&room_b) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("timed out waiting for one member at the lab to pull carol");
     let (ingress, ingress_room, other, other_room) =
-        match room_a.site().get().ingress_for.contains(&c) {
+        match alice_pulls_carol([&room_a, &room_b, &room_c], [a, b, c]).await {
             true => (&alice, &room_a, &bob, &room_b),
             false => (&bob, &room_b, &alice, &room_a),
         };
 
     let direct = read_cam(ingress_room, c).await;
-    assert_eq!(direct.session().map(|session| session.peer()), Some(c));
+    assert_eq!(served_by(&direct), Some(c));
     let through = read_cam(other_room, c).await;
     assert_eq!(
-        through.session().map(|session| session.peer()),
+        served_by(&through),
         Some(ingress.id()),
         "the other member reads carol through the ingress"
     );
     assert!(!has_session(other, c), "only the ingress talks to carol");
 
     drop((through, direct));
+    for peer in [alice, bob, carol] {
+        peer.shutdown().await;
+    }
+}
+
+/// A member whose rule refuses its ingress for a remote member reads that member directly once it asks the rule again.
+///
+/// This is how a room gets away from an ingress that stalls a remote
+/// member's broadcasts, chat and values included, which no read notices by
+/// itself.
+#[tokio::test]
+#[traced_test]
+async fn a_rechecked_rule_moves_a_read_off_a_refused_ingress() {
+    let (rule_a, rule_b) = (Lab::at("lab"), Lab::at("lab"));
+    let alice = Peer::spawn().await;
+    let room_a = alice
+        .join_with(&RoomTicket::generate(), "alice", under(rule_a.clone()))
+        .await;
+    let ticket = room_a.ticket();
+    let bob = Peer::spawn().await;
+    let room_b = bob.join_with(&ticket, "bob", under(rule_b.clone())).await;
+    let carol = Peer::spawn().await;
+    let room_c = carol.join_with(&ticket, "carol", at("home")).await;
+    let (a, b, c) = (alice.id(), bob.id(), carol.id());
+
+    let _cam = publish_cam(&room_c);
+    let (ingress, reader, rule) =
+        match alice_pulls_carol([&room_a, &room_b, &room_c], [a, b, c]).await {
+            true => (a, &room_b, &rule_b),
+            false => (b, &room_a, &rule_a),
+        };
+    let read = read_cam(reader, c).await;
+    assert_eq!(
+        served_by(&read),
+        Some(ingress),
+        "the read takes the ingress"
+    );
+
+    rule.refused.lock().expect("poisoned").insert(ingress);
+    reader.recheck_sites();
+    wait_for_site(reader, &[]).await;
+    tokio::time::timeout(TIMEOUT, async {
+        while served_by(&read) != Some(c) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed out: the read moves to carol");
+    read_frame(&read).await;
+
+    drop(read);
     for peer in [alice, bob, carol] {
         peer.shutdown().await;
     }

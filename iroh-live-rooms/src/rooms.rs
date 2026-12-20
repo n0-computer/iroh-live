@@ -96,7 +96,8 @@ impl JoinOptions {
 
     /// Decides who shares this node's site with `rule` instead of the direct-LAN default.
     ///
-    /// See [`SiteRule`] for what a rule must uphold.
+    /// See [`SiteRule`] for what a rule must uphold, and call
+    /// [`Room::recheck_sites`] when the data the rule reads changes.
     #[must_use]
     pub fn with_site_rule(mut self, rule: impl SiteRule) -> Self {
         self.peer_group = self.peer_group.with_site_rule(rule);

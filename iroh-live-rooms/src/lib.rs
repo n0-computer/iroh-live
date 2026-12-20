@@ -88,11 +88,12 @@
 //! at the site can make itself the ingress for any remote member by choosing
 //! its key, so with the default rule anyone who holds the ticket and can
 //! receive at an address on the site's network can stand in for every
-//! remote member. An ingress that stalls a remote member also mutes that
-//! member's chat and values here until this node leaves the room and joins
-//! again without site forwarding, since chat and values read with `Via::Any`
-//! and [`Room`] cannot ask the site rule again. Turn site forwarding on only
-//! where the members at a site trust each other.
+//! remote member. Reads fall back to the remote member when the ingress
+//! stops serving, but not when it stalls, so an ingress that stalls a
+//! remote member also mutes that member's chat and values here. To get away
+//! from it, refuse it in a rule passed with [`JoinOptions::with_site_rule`]
+//! and call [`Room::recheck_sites`]. Turn site forwarding on only where the
+//! members at a site trust each other.
 //!
 //! A member can end a broadcast and publish it again, or briefly drop this
 //! node from its membership, without a change in [`RoomState`]. So watch each

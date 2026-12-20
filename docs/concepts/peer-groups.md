@@ -192,10 +192,10 @@ A peer group rests on these assumptions:
   room this covers the member's chat and values too. Reads fall back to
   the member only when the ingress stops serving, not when it stalls or
   serves altered media; `Via::Direct` reads the member alone. A room reads
-  chat and values with `Via::Any` and has no `recheck_sites`, so an
-  ingress that stalls a remote member mutes that member's chat and values
-  at every member of the site that reads through it, and a member gets
-  them back for sure only by joining again without site forwarding.
+  chat and values with `Via::Any`, so an ingress that stalls a remote
+  member mutes that member's chat and values at every member of the site
+  that reads through it, until that member's site rule refuses the ingress
+  and `Room::recheck_sites` asks the rule again.
 - Any member the site rule admits can make itself the ingress for any
   remote member it targets, since it can choose its endpoint id so that
   it wins the pick. With `DirectLan`, any member that can receive at an
