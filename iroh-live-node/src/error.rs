@@ -188,6 +188,15 @@ pub enum Error {
     /// path. `root` is the root that covers the path, if any.
     #[error("the publication at {path} does not match its peer group audience")]
     PeerGroupMismatch { path: Path, root: Option<Path> },
+    /// A peer group member's hint was refused.
+    #[error("invalid hint")]
+    InvalidHint {
+        #[error(source, std_err)]
+        source: crate::peer_group::HintError,
+    },
+    /// A node in the media relay role cannot forward for its site.
+    #[error("site forwarding needs a node outside the media relay role")]
+    MediaRelayRoleSiteForwarding,
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,

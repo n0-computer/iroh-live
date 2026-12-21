@@ -11,7 +11,7 @@ use std::{
 
 use bytes::Bytes;
 use iroh::EndpointId;
-use iroh_live_node::Session;
+use iroh_live_node::{PeerGroup, Session};
 use iroh_smol_kv::{Filter, SignedValue, Subscribe, SubscribeItem, SubscribeMode, WriteScope};
 use n0_future::{StreamExt, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
@@ -23,6 +23,9 @@ use crate::room::{Inner, MemberConnection, RoomMember, RoomState};
 
 /// The key a member's announcement is stored under in the room's gossip map.
 pub(crate) const ANNOUNCEMENT_KEY: &[u8] = b"s";
+
+/// The key a member's site forwarding hint is stored under in the room's gossip map.
+pub(crate) const HINT_KEY: &[u8] = b"site/1";
 
 /// How long a member's announcement lives in the gossip map without renewal.
 ///
@@ -70,6 +73,13 @@ struct AnnouncedMember {
     broadcasts: BTreeSet<String>,
 }
 
+impl Announcement {
+    /// Returns the announcement as the gossip map stores it.
+    fn encode(&self) -> Vec<u8> {
+        postcard::to_stdvec(self).expect("an announcement serializes")
+    }
+}
+
 /// How a room's actor stops.
 enum Exit {
     /// Stops without telling the others, as when the rooms shut down.
@@ -88,6 +98,11 @@ pub(crate) struct Actor {
     pub(crate) members: BTreeMap<EndpointId, RoomMember>,
     /// The peers the node has a direct session with.
     pub(crate) sessions: BTreeSet<EndpointId>,
+    /// The latest site forwarding hint of each writer in the gossip map.
+    ///
+    /// Kept for writers that are not members yet, until the map expires them
+    /// or they leave.
+    pub(crate) hints: BTreeMap<EndpointId, Bytes>,
     /// The members the replay after a resubscription has shown so far.
     pub(crate) resync: Option<BTreeSet<EndpointId>>,
     /// Set once the [`RoomService`](crate::RoomService) this room belongs to shut down.
@@ -122,11 +137,23 @@ impl Actor {
         let mut updates = Self::subscribe_map(self.kv.clone());
 
         // One writer, so announcements go out in the order they were decided.
-        let desired = Watchable::new(self.announcement(false));
+        let desired = Watchable::new(self.announcement(false).encode());
         let announcer = AbortOnDropHandle::new(tokio::spawn(
             announce(
                 self.writer.clone(),
+                ANNOUNCEMENT_KEY,
                 desired.watch(),
+                self.rooms_closing.clone(),
+            )
+            .in_current_span(),
+        ));
+        // Empty while site forwarding is off, which replaces a hint from an
+        // earlier join of this room.
+        let hint_announcer = AbortOnDropHandle::new(tokio::spawn(
+            announce(
+                self.writer.clone(),
+                HINT_KEY,
+                self.inner.peer_group.local_hint(),
                 self.rooms_closing.clone(),
             )
             .in_current_span(),
@@ -156,13 +183,13 @@ impl Actor {
                     }
                 },
                 Some(_) = publications.next() => {
-                    desired.set(self.announcement(false)).ok();
+                    desired.set(self.announcement(false).encode()).ok();
                 }
                 changed = display_name.updated() => {
                     if changed.is_err() {
                         break Exit::Stop;
                     }
-                    desired.set(self.announcement(false)).ok();
+                    desired.set(self.announcement(false).encode()).ok();
                 }
                 Some(list) = sessions.next() => self.apply_sessions(&list),
                 reply = inbox.recv() => break reply.map_or(Exit::Stop, |reply| Exit::Leave(Some(reply))),
@@ -206,6 +233,7 @@ impl Actor {
         // Stopped first, so a refresh cannot write over the announcement that
         // says this member left.
         drop(announcer);
+        drop(hint_announcer);
         match exit {
             Exit::Stop => self.shut_down(false).await,
             Exit::Leave(reply) => {
@@ -245,7 +273,12 @@ impl Actor {
             info!("leaving the room");
             let told = tokio::time::timeout(
                 LEAVE_STEP_TIMEOUT,
-                put(&self.writer, &self.announcement(true), &self.rooms_closing),
+                put(
+                    &self.writer,
+                    ANNOUNCEMENT_KEY,
+                    &self.announcement(true).encode(),
+                    &self.rooms_closing,
+                ),
             )
             .await;
             if told.is_err() {
@@ -284,7 +317,12 @@ impl Actor {
         match item {
             SubscribeItem::Entry(entry) => self.apply_entry(entry),
             SubscribeItem::Expired((peer, key, _timestamp)) => {
-                if peer != self.inner.me
+                if key == HINT_KEY {
+                    // An empty hint drops the member's hint from the plan.
+                    if self.hints.remove(&peer).is_some() && self.members.contains_key(&peer) {
+                        hand_hint(&self.inner.peer_group, peer, &[]);
+                    }
+                } else if peer != self.inner.me
                     && key == ANNOUNCEMENT_KEY
                     && self.members.remove(&peer).is_some()
                 {
@@ -316,7 +354,14 @@ impl Actor {
 
     /// Applies a member's announcement to the membership.
     fn apply_entry(&mut self, (peer, key, value): (EndpointId, Bytes, SignedValue)) {
-        if peer == self.inner.me || key != ANNOUNCEMENT_KEY {
+        if peer == self.inner.me {
+            return;
+        }
+        if key == HINT_KEY {
+            self.apply_hint(peer, value.value);
+            return;
+        }
+        if key != ANNOUNCEMENT_KEY {
             return;
         }
         let Ok(announcement) = postcard::from_bytes::<Announcement>(&value.value) else {
@@ -328,6 +373,9 @@ impl Actor {
             return;
         };
         if announcement.left {
+            // A hint from before the leave says nothing about the member's
+            // next join, which may take back its consent to be forwarded.
+            self.hints.remove(&peer);
             if self.members.remove(&peer).is_some() {
                 info!(peer = %peer.fmt_short(), "member left the room");
                 self.publish_members();
@@ -382,6 +430,18 @@ impl Actor {
         }
     }
 
+    /// Keeps `peer`'s site forwarding hint, and hands it to the peer group once `peer` is a member.
+    fn apply_hint(&mut self, peer: EndpointId, hint: Bytes) {
+        if self.members.contains_key(&peer) {
+            hand_hint(&self.inner.peer_group, peer, &hint);
+        }
+        if hint.is_empty() {
+            self.hints.remove(&peer);
+        } else {
+            self.hints.insert(peer, hint);
+        }
+    }
+
     /// Updates each member's connection from the node's open sessions.
     ///
     /// A member with a session open is connected. One whose last session
@@ -415,10 +475,16 @@ impl Actor {
     /// The peer group comes first, so a [`Room::subscribe`](crate::Room::subscribe)
     /// that sees a member in the state finds the member already allowed to
     /// publish into this node.
-    fn publish_members(&self) {
+    fn publish_members(&mut self) {
         self.inner
             .peer_group
             .set_members(self.members.keys().copied());
+        // The peer group takes the same hint again without complaint.
+        for (peer, hint) in &self.hints {
+            if self.members.contains_key(peer) {
+                hand_hint(&self.inner.peer_group, *peer, hint);
+            }
+        }
         self.publish_state();
     }
 
@@ -433,16 +499,32 @@ impl Actor {
     }
 }
 
-/// Writes `desired` whenever it changes, and every [`STATE_REFRESH`].
+/// Hands `peer`'s site forwarding hint to the room's peer group.
+fn hand_hint(peer_group: &PeerGroup, peer: EndpointId, hint: &[u8]) {
+    if let Err(err) = peer_group.apply_hint(peer, hint) {
+        debug!(peer = %peer.fmt_short(), error = %err, "site forwarding hint refused");
+    }
+}
+
+/// Writes `desired` under `key` whenever it changes, and every [`STATE_REFRESH`].
+///
+/// Writes an empty `desired` only for the first [`STATE_HORIZON`]. That
+/// replaces a value this member wrote on an earlier join everywhere, even
+/// where the gossip drops a write, and the map expires such a value by then.
 async fn announce(
     writer: WriteScope,
-    mut desired: n0_watcher::Direct<Announcement>,
+    key: &'static [u8],
+    mut desired: n0_watcher::Direct<Vec<u8>>,
     rooms_closing: Arc<AtomicBool>,
 ) {
     let mut refresh = tokio::time::interval(STATE_REFRESH);
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let replaces_old = tokio::time::Instant::now() + STATE_HORIZON;
     loop {
-        put(&writer, &desired.get(), &rooms_closing).await;
+        let bytes = desired.get();
+        if !bytes.is_empty() || tokio::time::Instant::now() < replaces_old {
+            put(&writer, key, &bytes, &rooms_closing).await;
+        }
         tokio::select! {
             changed = desired.updated() => {
                 if changed.is_err() {
@@ -454,16 +536,16 @@ async fn announce(
     }
 }
 
-/// Writes `announcement` under [`ANNOUNCEMENT_KEY`].
+/// Writes `bytes` under `key`.
 ///
 /// A failure while the rooms shut down is expected, and logs at DEBUG only.
-async fn put(writer: &WriteScope, announcement: &Announcement, rooms_closing: &AtomicBool) {
-    let bytes = postcard::to_stdvec(announcement).expect("an announcement serializes");
-    if let Err(err) = writer.put(ANNOUNCEMENT_KEY, bytes).await {
+async fn put(writer: &WriteScope, key: &'static [u8], bytes: &[u8], rooms_closing: &AtomicBool) {
+    if let Err(err) = writer.put(key, bytes.to_vec()).await {
+        let key = String::from_utf8_lossy(key);
         if rooms_closing.load(Ordering::Relaxed) {
-            debug!(error = %err, "could not write the announcement while the rooms shut down");
+            debug!(%key, error = %err, "could not write to the gossip map while the rooms shut down");
         } else {
-            warn!(error = %err, "failed to write the announcement");
+            warn!(%key, error = %err, "failed to write to the gossip map");
         }
     }
 }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{Node, PeerGroup, PublishBuilder, Subscription};
+use iroh_live_node::{Node, PeerGroup, PublishBuilder, Subscription, site::SiteView};
 use moq_net::Path;
 use n0_error::e;
 use n0_watcher::{Watchable, Watcher};
@@ -186,6 +186,28 @@ impl Room {
         self.inner.state.watch()
     }
 
+    /// Returns what the room's site forwarding plan says, as it changes.
+    ///
+    /// Stays empty unless the room was joined with
+    /// [`JoinOptions::with_site_forwarding`](crate::JoinOptions::with_site_forwarding).
+    #[must_use]
+    pub fn site(&self) -> n0_watcher::Direct<SiteView> {
+        self.inner.peer_group.site()
+    }
+
+    /// Asks the room's site rule again after application data it reads changed.
+    ///
+    /// The node does so itself only when addresses, members, hints or
+    /// connections change. Call this, for example, once a rule passed with
+    /// [`JoinOptions::with_site_rule`](crate::JoinOptions::with_site_rule)
+    /// refuses an ingress that stalls a remote member: the reads through
+    /// it, chat and values included, then move off it, to the next ingress
+    /// the rule admits or to the member. Refuse every ingress you distrust,
+    /// since the plan picks the next one at once.
+    pub fn recheck_sites(&self) {
+        self.inner.peer_group.recheck_sites();
+    }
+
     /// Returns the path of `member`'s broadcast `name`, `rooms/<room id>/<member>/<name>`.
     ///
     /// # Errors
@@ -239,10 +261,12 @@ impl Room {
     ///
     /// Reads the broadcast over a direct session with `peer`, or through a
     /// media relay the node trusts with the room, as the [crate docs](crate)
-    /// describe. No other peer can serve it in the member's place. Waits until
-    /// [`state`](Self::state) lists `peer` and the broadcast is there, however
-    /// long that takes, so bound the wait. For this member's own id, reads its
-    /// own publication at once.
+    /// describe. No other peer can serve it in the member's place, except
+    /// the site's ingress for `peer` with
+    /// [site forwarding](crate::JoinOptions::with_site_forwarding) on. Waits
+    /// until [`state`](Self::state) lists `peer` and the broadcast is there,
+    /// however long that takes, so bound the wait. For this member's own id,
+    /// reads its own publication at once.
     ///
     /// # Errors
     ///

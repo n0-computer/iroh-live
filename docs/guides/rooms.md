@@ -174,10 +174,17 @@ directly.
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, or with a trusted media relay
-(see [Limits](#limits)), so no other peer can stand in for it. It waits
+(see [Limits](#limits)), so no other peer can stand in for it. The one
+exception is site forwarding, where the member at this node's site that
+pulls the remote member's broadcasts serves them, chat and values included,
+and so can alter them. Chat and values read with `Via::Any`, so an ingress
+that stalls a remote member mutes them until a rule passed with
+`JoinOptions::with_site_rule` refuses that ingress and the application calls
+`Room::recheck_sites`, see [Trust](../concepts/peer-groups.md#trust). It waits
 until the room state lists the peer and the member announces the name, so
-bound the wait with a timeout. Leaving the room revokes the members' room
-paths on this node, which ends the subscriptions.
+bound the wait with a timeout. Leaving
+the room revokes the members' room paths on this node, which ends the
+subscriptions.
 
 `Room::subscriptions(peer, name)` subscribes to one member's broadcast, and
 again after each end of the subscription while the member lists the name,
@@ -210,7 +217,11 @@ catalog, such as one of `build_value`, apart from one whose catalog is late.
   can join, announce itself, and read the members' room broadcasts.
 - No server mixes the media. Without a trusted media relay, every member
   sends its media to each member that shows it, so such rooms suit small
-  groups.
+  groups. Members that share a network can share the download too: join
+  with `JoinOptions::default().with_site_forwarding(true)` and, for each
+  remote member, one member per site downloads its media once and serves it
+  to the others (see
+  [site forwarding](../concepts/peer-groups.md#site-forwarding)).
 - Members send room broadcasts only to media relays they attached as
   trusted for the room's root
   (`MediaRelayConfig::with_trusted_prefix(ticket.room_id().prefix())`), which

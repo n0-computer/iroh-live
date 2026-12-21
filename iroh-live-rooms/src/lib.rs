@@ -80,6 +80,25 @@
 //! `iroh-live-relay` does. The media relay serves the room to every client
 //! its operator lets read it, which need not be the members only.
 //!
+//! A room joined with [`JoinOptions::with_site_forwarding`] also reads a
+//! remote member through the member at its own site that pulls that
+//! member's broadcasts, so the broadcasts cross the site's uplink once. That
+//! member, the site's ingress, serves the remote member's media, chat and
+//! values in its place, and can withhold, alter or invent them. Any member
+//! at the site can make itself the ingress for any remote member by choosing
+//! its key, so with the default rule anyone who holds the ticket and can
+//! receive at an address on the site's network can stand in for every
+//! remote member. A member that joins without site forwarding, or with
+//! [`JoinOptions::with_forwarded`] off, is never read through a site's
+//! ingress.
+//! Reads fall back to the remote member when the ingress
+//! stops serving, but not when it stalls, so an ingress that stalls a
+//! remote member also mutes that member's chat and values here. To get away
+//! from it, refuse it in a rule passed with [`JoinOptions::with_site_rule`]
+//! and call [`Room::recheck_sites`], which moves the reads to the next
+//! ingress the rule admits or to the member. Turn site forwarding on only where the
+//! members at a site trust each other.
+//!
 //! A member can end a broadcast and publish it again, or briefly drop this
 //! node from its membership, without a change in [`RoomState`]. So watch each
 //! subscription for its end, and subscribe again while the state still lists
@@ -108,6 +127,6 @@ mod ticket;
 pub use self::{
     members::{MemberSubscriptions, MemberValue, MemberValues},
     room::{MemberConnection, Room, RoomMember, RoomState},
-    rooms::{ALPN, Error, RoomService},
+    rooms::{ALPN, Error, JoinOptions, RoomService},
     ticket::{RoomId, RoomTicket},
 };

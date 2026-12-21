@@ -310,11 +310,14 @@ Alice's policy grants.
 
 Reads keep impersonation out too. A read with a publisher, the owner of the
 spot or the peer that `.from` or a ticket names, takes only the publisher's
-own sessions and the media relays the node trusts for the path. Outside an
-ungrouped spot, such a read sends every request over one of those sessions,
-never through the route table, and checks that the publisher may publish
-the path. An identity is claimed text that anyone granted a path can copy,
-so the table alone cannot tell the peer's broadcast from a copy.
+own sessions and the media relays the node trusts for the path, and, for a
+peer group member with site forwarding on, the site's ingress for that
+member, which can alter what it serves (see
+[Trust](../concepts/peer-groups.md#trust)). Outside an ungrouped spot,
+such a read sends every request over one of those sessions, never through
+the route table, and checks that the publisher may publish the path. An
+identity is claimed text that anyone granted a path can copy, so the table
+alone cannot tell the peer's broadcast from a copy.
 [Nodes, sessions and routes](../advanced/nodes.md#reading-and-via) lists
 which reads take which carriers.
 
