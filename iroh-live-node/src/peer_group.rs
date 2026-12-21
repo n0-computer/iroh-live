@@ -77,8 +77,8 @@ impl PeerGroupOptions {
     /// that rewrites inbound source addresses, every member. A reader that a
     /// remote member drops from its own list keeps reading it through its
     /// site's ingress while the ingress lists the reader. A member with site
-    /// forwarding off, or [not forwarded](Self::with_forwarded), is read
-    /// directly by every member.
+    /// forwarding off, or [not forwarded](Self::with_forwarded), is never read
+    /// through a site's ingress.
     #[must_use]
     pub fn with_site_forwarding(mut self, site_forwarding: bool) -> Self {
         self.site_forwarding = site_forwarding;
@@ -109,9 +109,11 @@ impl PeerGroupOptions {
     /// Lets the members at other sites read this node through their site's ingress, or not. On by default.
     ///
     /// The node says so in its hint. With this off, or with site forwarding
-    /// off, every member reads this node directly, so no other member can
-    /// serve its broadcasts in its place, at the cost of one upload per
-    /// reader.
+    /// off, no member reads this node through a site's ingress, so no other
+    /// member can serve its broadcasts in its place, at the cost of one upload
+    /// per reader. The choice holds for the peer group's lifetime: to change
+    /// it, create the peer group again, and the other members go by the old
+    /// hint until they take the new one.
     #[must_use]
     pub fn with_forwarded(mut self, forwarded: bool) -> Self {
         self.not_forwarded = !forwarded;
@@ -300,14 +302,20 @@ impl PeerGroup {
     /// Takes `member`'s hint, as its [`local_hint`](Self::local_hint) gave it.
     ///
     /// The node trusts the application that the hint came from `member`, as it
-    /// trusts the member list. A hint only groups members into sites, and the
+    /// trusts the member list. A hint names the member's site and says whether
+    /// this node may read the member through its site's ingress, so attribute
+    /// each hint to its sender, as rooms do with signed gossip entries: a
+    /// forged hint lets the ingress serve the member in its place. The
     /// [site rule](PeerGroupOptions::with_site_rule) decides whom this node
-    /// reads through or serves. An empty hint drops the member's. Does nothing while site forwarding is off.
+    /// reads through or serves. An empty hint drops the member's, and one this
+    /// node refuses as malformed, of an unknown version or dated too far ahead
+    /// takes the member's last one out of the plan until a newer one arrives.
+    /// Does nothing while site forwarding is off.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::InvalidHint`] for a hint that is malformed, from a
-    /// non-member, stale, or dated too far ahead.
+    /// Fails with [`Error::InvalidHint`] for a hint that is malformed, of an
+    /// unknown version, from a non-member, stale, or dated too far ahead.
     pub fn apply_hint(&self, member: EndpointId, hint: &[u8]) -> Result<(), Error> {
         let Some(site) = &self.inner.site else {
             return Ok(());

@@ -45,6 +45,8 @@ struct Lab {
     trusted: Option<BTreeSet<EndpointId>>,
     /// Whether the node may be its site's ingress.
     ingress: bool,
+    /// Whether the members at other sites may read the node through their ingress.
+    forwarded: bool,
     /// Set to make the rule panic on its next call.
     panics: Arc<AtomicBool>,
 }
@@ -56,6 +58,7 @@ impl Lab {
             site,
             trusted: None,
             ingress: true,
+            forwarded: true,
             panics: Arc::default(),
         }
     }
@@ -129,6 +132,7 @@ async fn members_with(rules: Vec<Option<Lab>>, configs: Vec<NodeConfig>) -> Vec<
                 Some(rule) => PeerGroupOptions::default()
                     .with_site_forwarding(true)
                     .with_ingress(rule.ingress)
+                    .with_forwarded(rule.forwarded)
                     .with_site_rule(rule),
                 None => PeerGroupOptions::default(),
             };
@@ -674,6 +678,37 @@ async fn mixed_settings_read_directly() {
 #[traced_test]
 async fn a_member_with_site_forwarding_off_is_never_read_through_an_ingress() {
     let members = members(vec![Some(Lab::at("lab")), Some(Lab::at("lab")), None]).await;
+    let (site, carol) = (&members[..2], &members[2]);
+    let _cam = publish_from(
+        &carol.node.node,
+        carol.cam_of(carol.id()),
+        carol.group.audience(),
+        COUNT_STEP,
+    )
+    .expect("publish");
+    admit_each_other(&site.iter().collect::<Vec<_>>()).await;
+    for reader in site {
+        let read = step(
+            "the reader reads carol",
+            reader.node.node.subscribe(reader.cam_of(carol.id())),
+        )
+        .await
+        .expect("subscribe");
+        assert_eq!(served_by(&read), Some(carol.id()));
+        assert!(reader.pulls().is_empty(), "nobody pulls carol");
+    }
+    shutdown(members).await;
+}
+
+/// A member at another site that does not let itself be forwarded is read directly, though its hint names its site.
+#[tokio::test]
+#[traced_test]
+async fn a_member_not_forwarded_is_never_read_through_an_ingress() {
+    let home = Lab {
+        forwarded: false,
+        ..Lab::at("home")
+    };
+    let members = members(vec![Some(Lab::at("lab")), Some(Lab::at("lab")), Some(home)]).await;
     let (site, carol) = (&members[..2], &members[2]);
     let _cam = publish_from(
         &carol.node.node,

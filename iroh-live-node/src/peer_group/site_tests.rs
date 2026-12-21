@@ -218,10 +218,6 @@ async fn a_hint_from_a_non_member_or_an_old_one_is_refused() {
         ),
         "{err:#}"
     );
-    let err = groups[0]
-        .apply_hint(bob.id(), &[9])
-        .expect_err("an unknown version");
-    assert!(matches!(err, Error::InvalidHint { .. }), "{err:#}");
     groups[0]
         .apply_hint(bob.id(), &hint)
         .expect("the same hint again");
@@ -255,6 +251,23 @@ async fn a_hint_from_a_non_member_or_an_old_one_is_refused() {
         ),
         "{err:#}"
     );
+    let err = groups[0]
+        .apply_hint(bob.id(), &[9])
+        .expect_err("an unknown version");
+    assert!(matches!(err, Error::InvalidHint { .. }), "{err:#}");
+    let err = groups[0]
+        .apply_hint(bob.id(), &hint)
+        .expect_err("a refused hint keeps the last sequence number");
+    assert!(
+        matches!(
+            err,
+            Error::InvalidHint {
+                source: super::HintError::Stale,
+                ..
+            }
+        ),
+        "{err:#}"
+    );
     groups[0]
         .apply_hint(bob.id(), &[])
         .expect("an empty hint drops bob's");
@@ -262,6 +275,48 @@ async fn a_hint_from_a_non_member_or_an_old_one_is_refused() {
         .apply_hint(bob.id(), &old)
         .expect("any hint after the drop");
     for node in [alice, bob] {
+        node.shutdown().await;
+    }
+}
+
+/// A newer hint this node cannot use takes the last one out of the plan, so a consent the member may have taken back no longer counts.
+#[tokio::test]
+#[traced_test]
+async fn an_unusable_hint_replaces_the_last_one() {
+    let (alice, bob, carol) = (open_node().await, open_node().await, open_node().await);
+    let groups = site_groups(&[
+        (&alice, Some(Lab::at("lab"))),
+        (&bob, Some(Lab::at("lab"))),
+        (&carol, Some(Lab::at("home"))),
+    ]);
+    step("bob connects to alice", bob.node.connect(alice.id()))
+        .await
+        .expect("connect");
+    let lab_pulls_carol = || {
+        groups[..2]
+            .iter()
+            .any(|group| view(group).ingress_for.contains(&carol.id()))
+    };
+    eventually("the lab pulls carol", lab_pulls_carol).await;
+    let mut newer = groups[2].local_hint().get();
+    newer[0] = 2;
+    for group in &groups[..2] {
+        let err = group
+            .apply_hint(carol.id(), &newer)
+            .expect_err("an unknown version");
+        assert!(
+            matches!(
+                err,
+                Error::InvalidHint {
+                    source: super::HintError::Version(2),
+                    ..
+                }
+            ),
+            "{err:#}"
+        );
+    }
+    eventually("nobody pulls carol", || !lab_pulls_carol()).await;
+    for node in [alice, bob, carol] {
         node.shutdown().await;
     }
 }

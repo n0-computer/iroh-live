@@ -1,7 +1,10 @@
 //! Hints: what a member tells the others about its site.
 //!
 //! A hint is a version byte followed by its fields. Later versions only
-//! append fields, so an older node skips what it does not know.
+//! append fields, so an older node skips what it does not know. It also
+//! ignores flags it does not know, so a new flag must be one whose absence
+//! is the safe reading, as with [`FORWARDED`]; any other change needs a new
+//! version, which an older node refuses and so reads the member directly.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

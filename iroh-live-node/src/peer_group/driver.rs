@@ -96,6 +96,11 @@ impl Site {
     }
 
     /// Takes `member`'s hint if it is newer than the last one, or drops the member's hint for an empty one.
+    ///
+    /// A hint this node cannot use, being of an unknown version, malformed or
+    /// dated too far ahead, replaces the last one with a hint that names no
+    /// site and keeps its sequence number. The member is then read directly
+    /// rather than by a consent it may have taken back.
     pub(crate) fn apply_hint(&self, member: EndpointId, bytes: &[u8]) -> Result<(), HintError> {
         let mut inputs = self.inputs.lock().expect("poisoned");
         // Forgetting the sequence number is safe for rooms, since the gossip
@@ -108,10 +113,30 @@ impl Site {
             }
             return Ok(());
         }
-        let hint = Hint::decode(bytes)?;
-        if hint.is_ahead(HINT_CLOCK_SLACK) {
-            return Err(HintError::Ahead);
-        }
+        let hint = Hint::decode(bytes).and_then(|hint| match hint.is_ahead(HINT_CLOCK_SLACK) {
+            true => Err(HintError::Ahead),
+            false => Ok(hint),
+        });
+        let hint = match hint {
+            Ok(hint) => hint,
+            Err(err) => {
+                if let Some(last) = inputs.hints.get_mut(&member) {
+                    let blank = Hint {
+                        site: None,
+                        willing: false,
+                        forwarded: false,
+                        seq: last.seq,
+                    };
+                    if *last != blank {
+                        debug!(member = %member.fmt_short(), error = %err, "unusable hint, reading the member directly");
+                        *last = blank;
+                        drop(inputs);
+                        self.recheck();
+                    }
+                }
+                return Err(err);
+            }
+        };
         if let Some(last) = inputs.hints.get(&member)
             && last.seq >= hint.seq
         {
