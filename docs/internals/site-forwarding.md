@@ -34,7 +34,13 @@ The code lives in `iroh-live-node/src/peer_group/`:
   over gossip, and attributes each to its sender, as it does the member
   list. `PeerGroup::apply_hint` takes the newest hint of each member,
   refuses one dated more than five minutes ahead, and drops a member's hint
-  when the member leaves the list or sends an empty one.
+  when the member leaves the list or sends an empty one. A newer hint it
+  refuses as malformed, of an unknown version or dated too far ahead
+  replaces the last one with a hint that names no site and keeps its
+  sequence number, so the member is read directly. A room member with site
+  forwarding off writes an empty hint for the first two minutes after it
+  joins, which replaces a hint from an earlier join, and the others forget
+  a member's hint when it leaves.
 - **The plan** (`plan.rs`). A remote member is one whose hint names
   another site and lets it be forwarded; every other member is read
   directly. For each remote member, the willing members
@@ -123,7 +129,7 @@ path, probing it with the same backoff as any read of a covered path, up to
   nothing, or sends it late, stays there, so a hostile ingress can stall
   every remote member it serves. A read with `Via::Direct`, or a site rule
   that refuses the ingress followed by `PeerGroup::recheck_sites`, gets
-  away from it. Room chat and values read with `Via::Any`, so there only
+  away from it, to the next ingress the rule admits or to the member. Room chat and values read with `Via::Any`, so there only
   the rule and `Room::recheck_sites` do.
 - While the link a path came over is down or slow, the ingress cannot ask
   about the path, so it keeps the claim, and reads of a path the member

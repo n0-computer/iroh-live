@@ -89,12 +89,14 @@
 //! its key, so with the default rule anyone who holds the ticket and can
 //! receive at an address on the site's network can stand in for every
 //! remote member. A member that joins without site forwarding, or with
-//! [`JoinOptions::with_forwarded`] off, is read directly by every member.
+//! [`JoinOptions::with_forwarded`] off, is never read through a site's
+//! ingress.
 //! Reads fall back to the remote member when the ingress
 //! stops serving, but not when it stalls, so an ingress that stalls a
 //! remote member also mutes that member's chat and values here. To get away
 //! from it, refuse it in a rule passed with [`JoinOptions::with_site_rule`]
-//! and call [`Room::recheck_sites`]. Turn site forwarding on only where the
+//! and call [`Room::recheck_sites`], which moves the reads to the next
+//! ingress the rule admits or to the member. Turn site forwarding on only where the
 //! members at a site trust each other.
 //!
 //! A member can end a broadcast and publish it again, or briefly drop this

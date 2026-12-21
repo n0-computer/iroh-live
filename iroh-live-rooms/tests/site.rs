@@ -145,6 +145,17 @@ fn served_by(read: &Subscription) -> Option<EndpointId> {
     read.session().map(|session| session.peer())
 }
 
+/// Waits until the session with `peer` serves `read`, as the reader's plan settles.
+async fn wait_served_by(read: &Subscription, peer: EndpointId, what: &str) {
+    tokio::time::timeout(SETTLE, async {
+        while served_by(read) != Some(peer) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out: {what}"));
+}
+
 /// Waits until `room` lists `members`.
 async fn wait_for_members(room: &Room, members: &[EndpointId]) {
     let mut state = room.state();
@@ -268,11 +279,7 @@ async fn a_rechecked_rule_moves_a_read_off_a_refused_ingress() {
             false => (b, &room_a, &rule_a),
         };
     let read = read_cam(reader, c).await;
-    assert_eq!(
-        served_by(&read),
-        Some(ingress),
-        "the read takes the ingress"
-    );
+    wait_served_by(&read, ingress, "the read takes the ingress").await;
 
     rule.refused.lock().expect("poisoned").insert(ingress);
     reader.recheck_sites();
@@ -287,6 +294,56 @@ async fn a_rechecked_rule_moves_a_read_off_a_refused_ingress() {
     read_frame(&read).await;
 
     drop(read);
+    for peer in [alice, bob, carol] {
+        peer.shutdown().await;
+    }
+}
+
+/// A member that leaves and joins again without site forwarding is read directly, not by the hint of its earlier join.
+///
+/// That hint let the member be forwarded, and the gossip map keeps it until
+/// it expires, minutes after the leave.
+#[tokio::test]
+#[traced_test]
+async fn a_member_that_rejoins_without_site_forwarding_is_read_directly() {
+    let alice = Peer::spawn().await;
+    let room_a = alice
+        .join_with(&RoomTicket::generate(), "alice", at("lab"))
+        .await;
+    let ticket = room_a.ticket();
+    let bob = Peer::spawn().await;
+    let room_b = bob.join_with(&ticket, "bob", at("lab")).await;
+    let carol = Peer::spawn().await;
+    let room_c = carol.join_with(&ticket, "carol", at("home")).await;
+    let (a, b, c) = (alice.id(), bob.id(), carol.id());
+
+    let cam = publish_cam(&room_c);
+    let (ingress, reader) = match alice_pulls_carol([&room_a, &room_b, &room_c], [a, b, c]).await {
+        true => (a, &room_b),
+        false => (b, &room_a),
+    };
+    let read = read_cam(reader, c).await;
+    wait_served_by(&read, ingress, "the read takes the ingress").await;
+
+    drop((read, cam));
+    room_c.leave().await;
+    drop(room_c);
+    let room_c = carol.join(&ticket, "carol").await;
+    let _cam = publish_cam(&room_c);
+    // Carol offers her cam only to the members she knows of.
+    wait_for_members(&room_c, &[a, b]).await;
+    for room in [&room_a, &room_b] {
+        let read = read_cam(room, c).await;
+        tokio::time::timeout(SETTLE, async {
+            while served_by(&read) != Some(c) || room.site().get().ingress_for.contains(&c) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("timed out: the lab reads carol directly, and nobody pulls her");
+        read_frame(&read).await;
+    }
+
     for peer in [alice, bob, carol] {
         peer.shutdown().await;
     }

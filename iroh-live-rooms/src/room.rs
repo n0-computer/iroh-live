@@ -201,7 +201,9 @@ impl Room {
     /// connections change. Call this, for example, once a rule passed with
     /// [`JoinOptions::with_site_rule`](crate::JoinOptions::with_site_rule)
     /// refuses an ingress that stalls a remote member: the reads through
-    /// it, chat and values included, then move to the member.
+    /// it, chat and values included, then move off it, to the next ingress
+    /// the rule admits or to the member. Refuse every ingress you distrust,
+    /// since the plan picks the next one at once.
     pub fn recheck_sites(&self) {
         self.inner.peer_group.recheck_sites();
     }

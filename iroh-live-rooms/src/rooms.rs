@@ -112,6 +112,10 @@ impl JoinOptions {
     }
 
     /// Lets the members at other sites read this member through their site's ingress, as [`PeerGroupOptions::with_forwarded`] does.
+    ///
+    /// The choice holds until the room is left: a
+    /// [`join_with`](RoomService::join_with) of a room that is still joined
+    /// keeps its options.
     #[must_use]
     pub fn with_forwarded(mut self, forwarded: bool) -> Self {
         self.peer_group = self.peer_group.with_forwarded(forwarded);

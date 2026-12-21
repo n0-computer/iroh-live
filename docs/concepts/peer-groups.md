@@ -171,9 +171,9 @@ from a VPN, a cloud network, a container bridge, a shared Wi-Fi or a `/64`
 a provider shares between customers, so `DirectLan` admits members there
 too.
 Pass your own `SiteRule` with `with_site_rule` when your app knows better,
-such as from a list of the devices at each office. A member's hint only
-says which site it claims, and the node picks its ingress only among the
-members its own rule admits.
+such as from a list of the devices at each office. A member's hint says
+which site it claims and whether it may be read through an ingress, and
+the node picks its ingress only among the members its own rule admits.
 
 Site forwarding and trusted media relays work together: an ingress reads a
 remote member like any other read, so with a trusted media relay attached
@@ -196,7 +196,9 @@ A peer group rests on these assumptions:
   chat and values with `Via::Any`, so an ingress that stalls a remote
   member mutes that member's chat and values at every member of the site
   that reads through it, until that member's site rule refuses the ingress
-  and `Room::recheck_sites` asks the rule again.
+  and `Room::recheck_sites` asks the rule again. The reads then move to the
+  next ingress the rule admits, or to the member, so the rule has to refuse
+  every ingress it distrusts.
 - Any member the site rule admits can make itself the ingress for any
   remote member it targets, since it can choose its endpoint id so that
   it wins the pick. With `DirectLan`, any member that can receive at an
@@ -210,7 +212,10 @@ A peer group rests on these assumptions:
   the media relays it trusts, not those the reader trusts.
 - Only a member whose hint names another site and lets it be forwarded
   counts as remote. A member with site forwarding off, without a site or
-  with `with_forwarded(false)` is read directly by every member.
+  with `with_forwarded(false)` is never read through a site's ingress. It
+  changes that only with a new peer group, as a room does when it is left
+  and joined again, and the others go by its old hint until they take the
+  new one.
 - A member that drops another from its member list stops serving it, but
   the dropped member keeps reading it through its site's ingress while
   that ingress lists it. Removing a member has to reach the members at its

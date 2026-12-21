@@ -100,7 +100,8 @@ pub(crate) struct Actor {
     pub(crate) sessions: BTreeSet<EndpointId>,
     /// The latest site forwarding hint of each writer in the gossip map.
     ///
-    /// Kept for writers that are not members yet, until the map expires them.
+    /// Kept for writers that are not members yet, until the map expires them
+    /// or they leave.
     pub(crate) hints: BTreeMap<EndpointId, Bytes>,
     /// The members the replay after a resubscription has shown so far.
     pub(crate) resync: Option<BTreeSet<EndpointId>>,
@@ -146,7 +147,8 @@ impl Actor {
             )
             .in_current_span(),
         ));
-        // Empty, and so never written, while site forwarding is off.
+        // Empty while site forwarding is off, which replaces a hint from an
+        // earlier join of this room.
         let hint_announcer = AbortOnDropHandle::new(tokio::spawn(
             announce(
                 self.writer.clone(),
@@ -371,6 +373,9 @@ impl Actor {
             return;
         };
         if announcement.left {
+            // A hint from before the leave says nothing about the member's
+            // next join, which may take back its consent to be forwarded.
+            self.hints.remove(&peer);
             if self.members.remove(&peer).is_some() {
                 info!(peer = %peer.fmt_short(), "member left the room");
                 self.publish_members();
@@ -430,7 +435,11 @@ impl Actor {
         if self.members.contains_key(&peer) {
             hand_hint(&self.inner.peer_group, peer, &hint);
         }
-        self.hints.insert(peer, hint);
+        if hint.is_empty() {
+            self.hints.remove(&peer);
+        } else {
+            self.hints.insert(peer, hint);
+        }
     }
 
     /// Updates each member's connection from the node's open sessions.
@@ -499,7 +508,9 @@ fn hand_hint(peer_group: &PeerGroup, peer: EndpointId, hint: &[u8]) {
 
 /// Writes `desired` under `key` whenever it changes, and every [`STATE_REFRESH`].
 ///
-/// Writes nothing while `desired` is empty.
+/// Writes an empty `desired` only for the first [`STATE_HORIZON`]. That
+/// replaces a value this member wrote on an earlier join everywhere, even
+/// where the gossip drops a write, and the map expires such a value by then.
 async fn announce(
     writer: WriteScope,
     key: &'static [u8],
@@ -508,9 +519,10 @@ async fn announce(
 ) {
     let mut refresh = tokio::time::interval(STATE_REFRESH);
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let replaces_old = tokio::time::Instant::now() + STATE_HORIZON;
     loop {
         let bytes = desired.get();
-        if !bytes.is_empty() {
+        if !bytes.is_empty() || tokio::time::Instant::now() < replaces_old {
             put(&writer, key, &bytes, &rooms_closing).await;
         }
         tokio::select! {
