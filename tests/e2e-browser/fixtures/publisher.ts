@@ -7,17 +7,18 @@ import { findBinary } from "./bin";
  * about until one pulls its ticket, and returns the process and the ticket.
  *
  * Forces software H.264 at 360p to avoid hardware codec incompatibility with
- * the browser's JS decoder.
+ * the browser's JS decoder. Pass `audio: "test"` to add the test tone.
  */
 export async function startTicketPublisher(
-  name: string
+  name: string,
+  audio: "none" | "test" = "none"
 ): Promise<{ publisher: ChildProcess; ticket: string }> {
   const publisher = spawn(findBinary("irl"), [
     "publish",
     "--name", name,
     "--no-qr",
     "--video", "test",
-    "--audio", "none",
+    "--audio", audio,
     "--codec", "h264",
     "--renditions", "360p",
   ]);

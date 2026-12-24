@@ -7,6 +7,7 @@ const player = document.getElementById("player")!;
 const form = document.getElementById("connect-form") as HTMLFormElement;
 const nameInput = document.getElementById("name-input") as HTMLInputElement;
 const nowWatching = document.getElementById("now-watching")!;
+const btnSound = document.getElementById("btn-sound")!;
 const btnBack = document.getElementById("btn-back")!;
 const watch = document.getElementById("watch") as MoqWatch;
 
@@ -55,3 +56,11 @@ form.addEventListener("submit", (e) => {
 });
 
 btnBack.addEventListener("click", goBack);
+
+// The player starts muted, because browsers only start audio after a user
+// gesture, and a muted player does not fetch audio at all. This click is that
+// gesture.
+btnSound.addEventListener("click", () => {
+  watch.muted = !watch.muted;
+  btnSound.textContent = watch.muted ? "Unmute" : "Mute";
+});
