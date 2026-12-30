@@ -9,6 +9,7 @@ members = [
     "moq-ext-access",
     "moq-ext-adaptive",
     "iroh-live-rooms",
+    "iroh-live-clock",
     "moq-ext-player",
     "moq-ext-publisher",
     "moq-ext-sources",

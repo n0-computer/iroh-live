@@ -3638,6 +3638,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "iroh-live-clock"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "derive_more",
+ "iroh",
+ "iroh-live-node",
+ "n0-error",
+ "n0-future",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "iroh-live-doc-tests"
 version = "0.0.0"
 dependencies = [
