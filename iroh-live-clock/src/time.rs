@@ -5,6 +5,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use moq_net::{TimeOverflow, Timestamp};
+
 /// A time on this machine's clock, in microseconds since the Unix epoch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalTime(u64);
@@ -69,6 +71,24 @@ impl SharedTime {
     #[must_use]
     pub fn to_local(self, offset: Offset) -> LocalTime {
         LocalTime(self.0.saturating_add_signed(offset.0.saturating_neg()))
+    }
+
+    /// Returns this time as a frame timestamp in microseconds.
+    ///
+    /// # Errors
+    ///
+    /// If the time is past the range of a timestamp, about 146,000 years.
+    pub fn to_timestamp(self) -> Result<Timestamp, TimeOverflow> {
+        Timestamp::from_micros(self.0)
+    }
+
+    /// Returns the shared time a frame timestamp carries.
+    ///
+    /// Returns `None` for an unscaled timestamp or one past the range.
+    #[must_use]
+    pub fn from_timestamp(timestamp: Timestamp) -> Option<Self> {
+        let micros = timestamp.as_micros().ok()?;
+        u64::try_from(micros).ok().map(Self)
     }
 }
 
@@ -165,6 +185,8 @@ pub(crate) fn micros(duration: Duration) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use moq_net::Timescale;
+
     use super::*;
 
     #[test]
@@ -177,6 +199,19 @@ mod tests {
         ] {
             assert_eq!(local.to_shared(offset).to_local(offset), local);
         }
+    }
+
+    #[test]
+    fn a_shared_time_round_trips_through_a_timestamp() {
+        let shared = SharedTime::from_micros(1_767_052_800_123_456);
+        let timestamp = shared.to_timestamp().unwrap();
+        assert_eq!(SharedTime::from_timestamp(timestamp), Some(shared));
+        let millis = timestamp.convert(Timescale::MILLI).unwrap();
+        assert_eq!(
+            SharedTime::from_timestamp(millis),
+            Some(SharedTime::from_micros(1_767_052_800_123_000))
+        );
+        assert_eq!(SharedTime::from_timestamp(Timestamp::unscaled(3)), None);
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod clock;
 mod error;
 mod estimate;
 mod follower;
+mod playout;
 mod server;
 mod time;
 mod wire;
@@ -17,6 +18,9 @@ pub use self::{
     error::ClockError,
     estimate::{Estimator, Sample},
     follower::{ClockFollower, DEFAULT_INTERVAL, FollowerConfig},
+    playout::{
+        Admission, DEFAULT_DELAY, DEFAULT_LATE_TOLERANCE, Due, Playout, PlayoutMode, PlayoutStats,
+    },
     server::ClockServer,
     time::{LocalClock, LocalTime, Offset, SharedTime, SystemClock},
     wire::ALPN,

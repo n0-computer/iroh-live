@@ -15,6 +15,8 @@ workspace = true
 bytes = "1.12.2"
 derive_more = { version = "2.1.1", features = ["debug", "display"] }
 iroh = { workspace = true }
+# `Timestamp`, the frame stamp a capture time travels in.
+moq-net = { workspace = true }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 tokio = { version = "1.54.1", features = ["macros", "rt", "sync", "time"] }
