@@ -3645,6 +3645,7 @@ dependencies = [
  "derive_more",
  "iroh",
  "iroh-live-node",
+ "moq-net",
  "n0-error",
  "n0-future",
  "tokio",
